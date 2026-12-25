@@ -348,10 +348,78 @@ def load_seed(conn: sqlite3.Connection) -> dict:
     return out
 
 
+def load_overrides() -> dict:
+    """Curated corrections shipped in data/seed/overrides.json (URLs, brand→parent)."""
+    path = config.SEED_DIR / "overrides.json"
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def apply_overrides(conn: sqlite3.Connection) -> dict:
+    """Apply curated URL corrections to existing databases (idempotent).
+
+    Existing installs keep their broker rows when a new image is deployed, so
+    fixes shipped in seed/overrides.json are applied at startup instead of
+    relying on a fresh seed import. Returns {"urls": n_updated}.
+    """
+    stats = {"urls": 0}
+    now = db.now_iso()
+    for slug, url in (load_overrides().get("urls") or {}).items():
+        row = conn.execute("SELECT id, opt_out_url FROM brokers WHERE slug = ?", (slug,)).fetchone()
+        if row is None or row["opt_out_url"] == url:
+            continue
+        conn.execute(
+            "UPDATE brokers SET opt_out_url = ?, privacy_url = CASE WHEN privacy_url = '' THEN ? ELSE privacy_url END,"
+            " updated_at = ? WHERE id = ?", (url, url, now, row["id"]))
+        stats["urls"] += 1
+    if stats["urls"]:
+        db.add_event(conn, "registry", f"Applied {stats['urls']} curated opt-out URL fix(es)")
+    return stats
+
+
+def parent_map(conn: sqlite3.Connection) -> dict:
+    """brand slug → parent-company info and the parent's own case (from overrides).
+
+    Brands of a parent company that already has a removal email case are usually
+    redundant as manual web-form opt-outs — the parent is asked to cover all its
+    DBAs. The UI lists them separately so users don't fight a blocked form.
+    """
+    out: dict[str, dict] = {}
+    for group in (load_overrides().get("parents") or []):
+        pslug = group.get("parent_slug")
+        if not pslug:
+            continue
+        parent = conn.execute("SELECT id, name, email, slug FROM brokers WHERE slug = ?", (pslug,)).fetchone()
+        if parent is None:
+            continue
+        case = conn.execute(
+            "SELECT id, status, sent_at, due_at FROM cases WHERE broker_id = ?", (parent["id"],)).fetchone()
+        info = {
+            "parent_slug": pslug,
+            "parent_name": parent["name"],
+            "parent_email": parent["email"] or "",
+            "parent_broker_id": parent["id"],
+            "parent_case_id": case["id"] if case else None,
+            "parent_case_status": case["status"] if case else None,
+            "parent_sent_at": case["sent_at"] if case else "",
+            "note": group.get("note", ""),
+        }
+        for brand in group.get("brands") or []:
+            out[brand] = dict(info)
+    return out
+
+
 def ensure_seeded(conn: sqlite3.Connection) -> None:
     if db.get_setting(conn, "seed_loaded") is None:
         load_seed(conn)
         conn.commit()
+    apply_overrides(conn)
+    conn.commit()
 
 
 # --------------------------------------------------------------------------

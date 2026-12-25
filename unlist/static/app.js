@@ -250,6 +250,7 @@ function renderDashboard(view) {
   const pct = (n) => (prog.relevant ? Math.max(0, Math.round((n * 100) / prog.relevant)) : 0);
   const attention = d.attention || [];
   const hasRegime = !!(p.regime && p.regime !== '');
+  const coveredTodo = d.todo_covered || [];
 
   let html = `
   <div class="page-head">
@@ -328,9 +329,9 @@ function renderDashboard(view) {
   // Manual to-dos + activity
   html += `<div class="stack">
     <div class="card">
-      <h2>Manual opt-outs to do <span class="pill-note">${d.counts.new}</span></h2>`;
+      <h2>Manual opt-outs to do <span class="pill-note">${(d.todo || []).length} to do${coveredTodo.length ? ` · ${coveredTodo.length} covered by a parent email` : ''}</span></h2>`;
   if (!(d.todo || []).length) {
-    html += `<p class="hint">No manual opt-outs waiting. People-search sites (Spokeo, BeenVerified…) need a form filled on their site — queue them from Brokers and they land here.</p>`;
+    html += `<p class="hint">${coveredTodo.length ? 'Nothing left to do by hand right now — the remaining brands are covered by a parent-company email request below.' : 'No manual opt-outs waiting. People-search sites (Spokeo, BeenVerified…) need a form filled on their site — queue them from Brokers and they land here.'}</p>`;
   } else {
     html += `<div class="list">`;
     for (const t of d.todo) {
@@ -342,6 +343,24 @@ function renderDashboard(view) {
         ${link}
         <button class="btn sm green" data-action="submit-form-optout" data-id="${t.case_id}">Mark submitted</button>
         <button class="btn sm ghost" data-action="open-case" data-id="${t.case_id}">Details</button>
+      </div>`;
+    }
+    html += `</div>`;
+  }
+  html += `<p class="hint mt8">🚧 <strong>Blocked at the site?</strong> Many people-search opt-out pages sit behind Cloudflare / AWS WAF bot checks (“Attention Required”, “Just a moment…”, error pages). Try a normal browser window (not private mode) with cookies + JavaScript enabled, turn off VPN/ad-blockers, or switch network (home vs mobile data). If it still blocks you, use the <strong>printable letter</strong> in the case drawer or rely on the parent company’s email request.</p>`;
+  if (coveredTodo.length) {
+    html += `<hr class="rule"><h3>Covered by a parent-company email request <span class="pill-note">${coveredTodo.length}</span></h3>
+      <p class="hint">These sites are brands of a company that already has a removal email in your tracker — you can skip their (often bot-blocked) opt-out forms.</p>
+      <div class="list">`;
+    for (const t of coveredTodo) {
+      const cov = t.covered_by || {};
+      const st = cov.parent_case_status ? statusChip(cov.parent_case_status) : '<span class="chip chip-warn">no email request yet</span>';
+      html += `<div class="list-item">
+        <div class="grow"><div class="title">${esc(t.broker_name)} ${st}</div>
+          <div class="desc">Operated by ${esc(cov.parent_name || 'parent company')}${cov.parent_email ? ' · ' + esc(cov.parent_email) : ''}</div></div>
+        ${cov.parent_case_id ? `<button class="btn sm primary" data-action="open-case" data-id="${cov.parent_case_id}">Open parent case</button>` : ''}
+        <button class="btn sm ghost" data-action="open-case" data-id="${t.case_id}">Details</button>
+        <button class="btn sm ghost" data-action="skip-case" data-id="${t.case_id}">Dismiss</button>
       </div>`;
     }
     html += `</div>`;
@@ -647,6 +666,17 @@ function renderDrawer() {
   actions += `<button class="btn ghost" data-action="ask-ai" data-id="${c.id}">Ask AI about this case</button>`;
   actions += `<a class="btn ghost" href="/api/cases/${c.id}/letter" target="_blank" rel="noopener">Printable letter ↗</a>`;
 
+  const cov = c.covered_by;
+  const coverBlock = cov ? `<div class="section" style="border-color:rgba(52,211,153,.35)">
+      <h3>Covered by a parent-company email request</h3>
+      <p class="hint">${esc(cov.note || '')}</p>
+      <div class="row mt8">
+        <span class="chip ${cov.parent_case_status ? 'chip-queued' : 'chip-warn'}">${esc(cov.parent_name || 'Parent company')} — ${esc(cov.parent_case_status ? statusLabel(cov.parent_case_status) : 'no email request yet')}</span>
+        ${cov.parent_case_id ? `<button class="btn sm primary" data-action="open-case" data-id="${cov.parent_case_id}">Open parent case</button>` : ''}
+        <button class="btn sm ghost" data-action="skip-case" data-id="${c.id}">Dismiss this brand</button>
+      </div>
+    </div>` : '';
+
   const messages = (c.messages || []).map((m) => {
     const cls = m.direction === 'in' ? 'in' : (m.kind === 'note' ? 'note' : 'out');
     let head = '';
@@ -712,9 +742,12 @@ function renderDrawer() {
           </dl>
         </div>
 
+        ${coverBlock}
+
         <div class="section">
           <h3>Actions</h3>
           <div class="row">${actions}</div>
+          ${isForm && c.status === 'new' ? `<p class="hint mt8">🚧 Blocked by “Attention Required” or a captcha loop? Turn off VPN and ad-blockers, allow cookies + JavaScript and open it in a normal browser window — or post the <strong>printable letter</strong> instead.</p>` : ''}
         </div>
 
         ${followupBlock}
@@ -1463,6 +1496,16 @@ document.addEventListener('click', async (e) => {
             const res = await api('/api/settings/test-email', { method: 'POST' });
             toast(`Test email sent to ${res.to} — check that mailbox`, 'ok');
           } catch (err) { toast(err.message, 'err'); }
+        });
+        break;
+      }
+      case 'skip-case': {
+        await withBusy(el, async () => {
+          await api(`/api/cases/${id}/status`, { method: 'POST', body: { status: 'skipped', note: 'Covered by parent company email request' } });
+          toast('Dismissed — covered by the parent company email request', 'ok');
+          closeDrawer();
+          await refreshState();
+          if (S.route === 'cases') renderCasesPage($('#view')); else renderRoute();
         });
         break;
       }

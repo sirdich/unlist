@@ -7,7 +7,7 @@
 services:
   unlist:
     build: .
-    image: unlist:0.1.4
+    image: unlist:0.1.5
     container_name: unlist
     restart: unless-stopped
     ports:

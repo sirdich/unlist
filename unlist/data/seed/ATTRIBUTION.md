@@ -37,6 +37,20 @@ before you rely on them, and use the **Refresh CPPA registry** button (or
   checked date.
 - **Licence:** MIT — copyright the f-ck_data_brokers contributors.
 
+## `overrides.json`
+
+- **Curated by hand from the same public sources** (`CA registry` DBA/website
+  fields, live redirect checks of the opt-out pages in Dec 2026).
+- `urls`: canonical opt-out URLs for sites whose old links redirect
+  (`clustal` → nictusa.com, `archives`, `facecheck`, `pimeyes`, `privateeye`,
+  and the `privacy.*` opt-out hosts of the people-search group).
+- `parents`: brand → parent-company mappings for brands that the registry lists
+  as DBAs of a company already emailed directly (Mississippi Tornado Alley,
+  InfoPay, ZoomInfo Technologies). Used to list those manual to-dos separately
+  as covered.
+- Applied at every app start (`brokers.apply_overrides`), so existing databases
+  get fixed without a reseed.
+
 ## How they are merged
 
 Imports are idempotent. Records are matched by email address, then by slug,

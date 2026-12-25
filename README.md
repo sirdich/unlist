@@ -41,7 +41,19 @@ queue to brokers.
   every email to you without advancing any case.
 - **Manual to-do for form-only sites** — people-search sites that only accept
   a web form go to a to-do list: open the opt-out page, copy your details,
-  mark submitted, and the 45-day clock starts.
+  mark submitted, and the 45-day clock starts. Many of those pages sit behind
+  Cloudflare/AWS WAF bot checks, so the list carries a “Blocked at the site?”
+  hint (normal browser window, no VPN/ad-blockers, cookies on, or use the
+  printable letter). Brands of a parent company that already has a removal
+  email in your tracker (e.g. Mississippi Tornado Alley’s five people-search
+  sites, InfoPay’s InfoTracer, ZoomInfo) are moved to a separate **Covered by
+  a parent-company email request** group with a link to the parent’s case —
+  you can skip their blocked forms entirely.
+- **Curated opt-out corrections** — `unlist/data/seed/overrides.json` holds
+  canonical opt-out URLs for people-search sites whose old pages redirect
+  (e.g. Clustal → nictusa.com, the `privacy.*` hosts) and the brand→parent
+  mappings taken from the CPPA registry DBA fields. They are re-applied to the
+  database on every start, so existing installs get the fixes too.
 - **Sending you can see** — a Sending status card (last success, last attempt,
   sent today / daily limit, last error), a red banner when sends fail,
   auto-pause after 5 consecutive failures, a daily send cap, retry-all-failed,
@@ -121,8 +133,8 @@ Then:
 ```bash
 docker compose up -d --build        # http://127.0.0.1:8787, data in the unlist-data volume
 # or without compose:
-docker build -t unlist:0.1.4 .
-docker run -d --name unlist -p 127.0.0.1:8787:8787 -v unlist-data:/data unlist:0.1.4
+docker build -t unlist:0.1.5 .
+docker run -d --name unlist -p 127.0.0.1:8787:8787 -v unlist-data:/data unlist:0.1.5
 ```
 
 - The container starts as root only long enough to `chown /data` to **PUID:PGID**
@@ -159,9 +171,9 @@ starts as root.
 
 | Route | How |
 |---|---|
-| **Registry (recommended)** | From any machine with Docker: `docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/sirdich/unlist:0.1.4 --push .` (or `make push`). Or push the repo to GitHub and tag `v0.1.4` — the included workflow `.github/workflows/docker-publish.yml` runs the tests and publishes a multi-arch image to `ghcr.io/<owner>/unlist` (this repo: `ghcr.io/sirdich/unlist`). Make the GHCR package public, or add registry credentials in TrueNAS under **Apps → Settings → Registries** for a private one. |
-| **Build on the NAS over SSH** | Copy/clone the repo onto the NAS and run `sudo docker build -t unlist:0.1.4 .` (the Docker CLI is present on 24.10+ once Apps are enabled). Then use `image: unlist:0.1.4` in the YAML. |
-| **Load a tarball** | `docker save unlist:0.1.4 \| gzip > unlist-0.1.4.tar.gz`, `scp` it to the NAS, `sudo docker load -i unlist-0.1.4.tar.gz`, then use `image: unlist:0.1.4`. |
+| **Registry (recommended)** | From any machine with Docker: `docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/sirdich/unlist:0.1.5 --push .` (or `make push`). Or push the repo to GitHub and tag `v0.1.5` — the included workflow `.github/workflows/docker-publish.yml` runs the tests and publishes a multi-arch image to `ghcr.io/<owner>/unlist` (this repo: `ghcr.io/sirdich/unlist`). Make the GHCR package public, or add registry credentials in TrueNAS under **Apps → Settings → Registries** for a private one. |
+| **Build on the NAS over SSH** | Copy/clone the repo onto the NAS and run `sudo docker build -t unlist:0.1.5 .` (the Docker CLI is present on 24.10+ once Apps are enabled). Then use `image: unlist:0.1.5` in the YAML. |
+| **Load a tarball** | `docker save unlist:0.1.5 \| gzip > unlist-0.1.5.tar.gz`, `scp` it to the NAS, `sudo docker load -i unlist-0.1.5.tar.gz`, then use `image: unlist:0.1.5`. |
 
 Only `linux/amd64` matters for x86-64 NAS boxes; include `linux/arm64` if you
 also run it on ARM.
@@ -174,7 +186,7 @@ your image, dataset path, timezone and PUID/PGID:
 ```yaml
 services:
   unlist:
-    image: ghcr.io/sirdich/unlist:0.1.4
+    image: ghcr.io/sirdich/unlist:0.1.5
     restart: unless-stopped
     ports:
       - "8787:8787"
@@ -205,7 +217,7 @@ normal Dockge stack:
    | `PUID` / `PGID` | `568` / `568` | owner of `/data` (568 = TrueNAS `apps` user); the entrypoint chowns the dataset, then drops to this uid |
    | `UNLIST_PORT` | `8787` | published port (the container port stays 8787) |
    | `UNLIST_BIND_IP` | `0.0.0.0` | `127.0.0.1` or a LAN IP narrows exposure |
-   | `UNLIST_TAG` | `latest` | image tag — `latest` tracks every tested build from `main`; pin a release with `0.1.4` (or `0.1` / `main`) |
+   | `UNLIST_TAG` | `latest` | image tag — `latest` tracks every tested build from `main`; pin a release with `0.1.5` (or `0.1` / `main`) |
    | `OLLAMA_API_KEY` | empty | optional — Ollama Cloud API key for AI help; leave empty to set it in Settings → AI help |
    | `OLLAMA_MODEL` | empty | optional — model for AI help (e.g. `gpt-oss:120b`); empty = default or the value saved in Settings |
 
@@ -278,7 +290,7 @@ Tailscale/WireGuard over exposing 8787.
 **Updating:** pull/build the new tag, then edit the app YAML in TrueNAS
 (Apps → Installed → unlist) and redeploy; `/data` is untouched. With Dockge
 the stack tracks `latest` with `pull_policy: always`, so **Deploy** pulls the
-newest image; to pin a release set `UNLIST_TAG=0.1.4` in the stack’s `.env`
+newest image; to pin a release set `UNLIST_TAG=0.1.5` in the stack’s `.env`
 and **Deploy**. **Restart** alone never pulls.
 
 **Backups:** `/mnt/tank/apps/unlist/unlist.db` is the whole app state — add the
@@ -511,15 +523,15 @@ are tagged `us`, so a UK user does not get 600 US email requests.
 
 ```bash
 uv pip install -e '.[dev]'
-.venv/bin/python -m pytest        # 87 tests
+.venv/bin/python -m pytest        # 93 tests
 ```
 
-The suite (87 tests) covers seed import and merging, region filtering,
+The suite (93 tests) covers seed import and merging, region filtering,
 profile/regime suggestion, queueing (email + manual), dry-run/test-recipient/
 failure paths, real SMTP delivery through an in-process `aiosmtpd` server, the
 worker thread, follow-ups, deadline/overdue calculation, status changes,
 template rendering and reset, the printable letter, reply classification, IMAP
-polling against a fake IMAP server, reply-link extraction + purpose labels, secret handling, sending-health reporting,
+polling against a fake IMAP server, reply-link extraction + purpose labels, curated overrides and brand→parent coverage, secret handling, sending-health reporting,
 the daily cap, auto-pause after repeated failures + retry-all, actionable
 Gmail 534 errors, the SMTP probe, draft re-rendering on profile/template
 changes, the AI help agent (Ollama Cloud settings/env fallback, tool-calling
@@ -554,13 +566,14 @@ unlist/
     static/           app.js, style.css
     data/seed/        bundled registry + ATTRIBUTION.md
   scripts/build_seed.py
+  docs/                       screenshots (dashboard, AI help, reply links, opt-out coverage, …)
   docker/entrypoint.sh        PUID/PGID chown, then drops privileges
   deploy/truenas-compose.yaml TrueNAS SCALE 24.10+ "Install via YAML" template
   deploy/dockge-compose.yaml  Dockge stack for TrueNAS (env-var driven)
   deploy/dockge.env.example   sample .env for the Dockge stack
   deploy/unlist.service
   .github/workflows/docker-publish.yml   tests → multi-arch image → GHCR
-  tests/              87 pytest tests (incl. AI help, entrypoint + packaging checks)
+  tests/              93 pytest tests (incl. AI help, entrypoint + packaging checks)
   Dockerfile, docker-compose.yml, .dockerignore, Makefile, pyproject.toml
 ```
 

@@ -74,8 +74,8 @@ def add_days(day: str, days: int) -> str:
 def _case_row(conn: sqlite3.Connection, case_id: int) -> dict | None:
     row = conn.execute(
         "SELECT c.*, b.name AS broker_name, b.email AS broker_email, b.website AS broker_website,"
-        " b.opt_out_url AS broker_opt_out_url, b.privacy_url AS broker_privacy_url,"
-        " b.method AS broker_method, b.category AS broker_category, b.coverage AS broker_coverage"
+        " b.slug AS broker_slug, b.opt_out_url AS broker_opt_out_url, b.privacy_url AS broker_privacy_url,"
+        " b.id AS broker_id, b.method AS broker_method, b.category AS broker_category, b.coverage AS broker_coverage"
         " FROM cases c JOIN brokers b ON b.id = c.broker_id WHERE c.id = ?", (case_id,)).fetchone()
     return dict(row) if row else None
 
@@ -91,6 +91,9 @@ def get_case(conn: sqlite3.Connection, case_id: int) -> dict | None:
     c["events"] = [dict(r) for r in conn.execute(
         "SELECT * FROM events WHERE case_id = ? ORDER BY id DESC LIMIT 50", (case_id,))]
     c["overdue"] = bool(c["due_at"] and c["due_at"] < db.today_iso() and c["status"] in WAITING_STATUSES)
+    cover = brokers_mod.parent_map(conn).get(c.get("broker_slug") or "")
+    if cover:
+        c["covered_by"] = cover
     return c
 
 
@@ -487,9 +490,21 @@ def dashboard(conn: sqlite3.Connection) -> dict:
         attention.append(d)
 
     todo_rows = conn.execute(
-        "SELECT c.id AS case_id, c.channel, b.name AS broker_name, b.opt_out_url, b.email AS broker_email"
-        " FROM cases c JOIN brokers b ON b.id = c.broker_id WHERE c.status = 'new' ORDER BY b.priority DESC, b.name LIMIT 25"
+        "SELECT c.id AS case_id, c.channel, b.id AS broker_id, b.slug AS broker_slug, b.name AS broker_name,"
+        " b.opt_out_url, b.email AS broker_email FROM cases c JOIN brokers b ON b.id = c.broker_id"
+        " WHERE c.status = 'new' ORDER BY b.priority DESC, b.name LIMIT 80"
     ).fetchall()
+    pm = brokers_mod.parent_map(conn)
+    todo_items, todo_covered = [], []
+    for r in todo_rows:
+        row = dict(r)
+        cover = pm.get(row.get("broker_slug") or "")
+        if cover:
+            row["covered_by"] = cover
+            todo_covered.append(row)
+        else:
+            todo_items.append(row)
+    todo_items = todo_items[:25]
 
     outbox = {
         "queued": conn.execute("SELECT COUNT(*) AS n FROM outbox WHERE status = 'queued'").fetchone()["n"],
@@ -499,7 +514,7 @@ def dashboard(conn: sqlite3.Connection) -> dict:
     replies = conn.execute("SELECT COUNT(*) AS n FROM messages WHERE direction = 'in'").fetchone()["n"]
     removed = counts.get("removed", 0)
     in_flight = sum(counts.get(s, 0) for s in ("queued", "sent", "action_needed", "replied"))
-    todo = counts.get("new", 0)
+    todo_count = counts.get("new", 0)
     events = [dict(r) for r in conn.execute(
         "SELECT e.*, b.name AS broker_name FROM events e LEFT JOIN brokers b ON b.id = e.broker_id"
         " ORDER BY e.id DESC LIMIT 20")]
@@ -510,13 +525,14 @@ def dashboard(conn: sqlite3.Connection) -> dict:
         "today": today,
         "brokers": {"total": total_brokers, "relevant": relevant},
         "counts": counts,
-        "progress": {"removed": removed, "in_flight": in_flight, "todo": todo,
-                     "not_started": max(relevant - (removed + in_flight + todo), 0), "relevant": relevant},
+        "progress": {"removed": removed, "in_flight": in_flight, "todo": todo_count,
+                     "not_started": max(relevant - (removed + in_flight + todo_count), 0), "relevant": relevant},
         "overdue": len(overdue_ids),
         "outbox": outbox,
         "sending": sending_health(conn),
         "replies": replies,
         "attention": attention,
-        "todo": [dict(r) for r in todo_rows],
+        "todo": todo_items,
+        "todo_covered": todo_covered,
         "events": events,
     }

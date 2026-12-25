@@ -1,0 +1,38 @@
+{
+  "_comment": "Curated corrections applied on every app start (unlist/brokers.py apply_overrides): canonical opt-out URLs and brand -> parent-company mappings. Parent operators come from the CPPA registry (DBA / website / rights fields). Keep slugs identical to the brokers table.",
+  "urls": {
+    "clustal": "https://nictusa.com/privacy-control",
+    "archives": "https://www.archives.com/optout",
+    "facecheck": "https://facecheck.id/en/RemoveMyPhotos",
+    "pimeyes": "https://pimeyes.com/en/opt-out",
+    "privateeye": "https://privateeye.com/removal",
+    "smartbackgroundchecks": "https://privacy.smartbackgroundchecks.com/optout",
+    "cyber-background-checks": "https://privacy.cyberbackgroundchecks.com/optout",
+    "peoplesearchnow": "https://privacy.peoplesearchnow.com/optout",
+    "searchpeoplefree": "https://privacy.searchpeoplefree.com/optout",
+    "usa-people-search": "https://privacy.usa-people-search.com/optout"
+  },
+  "parents": [
+    {
+      "parent_slug": "mississippi-tornado-alley",
+      "brands": [
+        "smartbackgroundchecks",
+        "cyber-background-checks",
+        "peoplesearchnow",
+        "searchpeoplefree",
+        "usa-people-search"
+      ],
+      "note": "Operated by Mississippi Tornado Alley, LLC (registry DBAs: CyberBackgroundChecks.com, AdvancedBackgroundChecks.com, FastBackgroundCheck.com, PeopleSearchNow.com, Phonebooks.com, SearchPeopleFree.com, SmartBackgroundChecks.com, USA-People-Search.com, USPhoneBook.com, FastPeopleSearch.com)."
+    },
+    {
+      "parent_slug": "infopay",
+      "brands": ["infotracer"],
+      "note": "InfoTracer is operated by InfoPay, Inc (registry DBAs include InfoTracer, GoodCar, Propertychecker, RecordsFinder, …)."
+    },
+    {
+      "parent_slug": "zoominfo-technologies",
+      "brands": ["zoominfo"],
+      "note": "ZoomInfo is operated by ZoomInfo Technologies, LLC."
+    }
+  ]
+}
