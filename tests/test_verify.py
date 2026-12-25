@@ -290,8 +290,6 @@ def test_check_case_uses_solver_then_proxy(client, conn, ready_profile, monkeypa
 
     # 1) solver configured → _solver_fetch is used and _fetch is never called
     client.put("/api/settings", json={"verify_solver_url": "http://flaresolverr:8191", "verify_proxy": ""})
-    case1 = _queue_and_remove(client, conn, brokers[0])
-    monkeypatch.setattr(verify, "_fetch", lambda *a, **k: (_ for _ in ()).throw(AssertionError("_fetch must not be used with a solver")))
     seen = {}
 
     def fake_solver(solver, url, timeout=70):
@@ -299,6 +297,8 @@ def test_check_case_uses_solver_then_proxy(client, conn, ready_profile, monkeypa
         return 200, url, "<html><body>No results found for Jane Doe.</body></html>"
 
     monkeypatch.setattr(verify, "_solver_fetch", fake_solver)
+    monkeypatch.setattr(verify, "_fetch", lambda *a, **k: (_ for _ in ()).throw(AssertionError("_fetch must not be used with a solver")))
+    case1 = _queue_and_remove(client, conn, brokers[0])
     res = client.post(f"/api/cases/{case1}/verify", json={"mode": "auto"}).get_json()
     assert res["verification"]["status"] == "absent" and seen["solver"] == "http://flaresolverr:8191"
 

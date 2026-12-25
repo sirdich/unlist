@@ -111,11 +111,15 @@ def _deadline_for(profile: dict, sent_day: str) -> str:
 
 
 def queue_broker(conn: sqlite3.Connection, broker_id: int, profile: dict | None = None,
-                 force: bool = False) -> dict:
+                 force: bool = False, force_scan: bool = False) -> dict:
     """Create (or restart) a case for one broker and draft its request.
 
     Email-capable brokers get a queued outbox row; form-only brokers get a
-    'new' case that shows up in the manual to-do list.
+    'new' case that shows up in the manual to-do list. Before an email request
+    is queued the pre-send scan checks whether the broker appears to have the
+    user's data: `possible` / `not_found` results hold the draft
+    (outbox.status = 'held') until the user answers on the Scan page;
+    `force` or `force_scan` bypass the gate.
     """
     profile = profile or get_profile(conn)
     b = conn.execute("SELECT * FROM brokers WHERE id = ?", (broker_id,)).fetchone()
@@ -139,7 +143,7 @@ def queue_broker(conn: sqlite3.Connection, broker_id: int, profile: dict | None 
             "UPDATE cases SET status=?, channel=?, sent_at='', due_at='', next_followup_at='',"
             " followups=0, updated_at=? WHERE id=?",
             (status, channel, now, case_id))
-        conn.execute("UPDATE outbox SET status='cancelled' WHERE case_id=? AND status='queued'", (case_id,))
+        conn.execute("UPDATE outbox SET status='cancelled' WHERE case_id=? AND status IN ('queued','held')", (case_id,))
     else:
         cur = conn.execute(
             "INSERT INTO cases (broker_id, status, channel, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
@@ -150,12 +154,26 @@ def queue_broker(conn: sqlite3.Connection, broker_id: int, profile: dict | None 
         rendered = letters.render(conn, letters.request_key(profile.get("regime", "generic")), b, profile)
         if rendered.get("error"):
             return {"id": broker_id, "name": b["name"], "result": "error", "error": rendered["error"], "case_id": case_id}
+        gate = {"allow": True, "status": "", "reason": ""}
+        try:
+            from . import scans as scans_mod
+            gate = scans_mod.pre_send_gate(conn, broker_id, force=force or force_scan)
+        except Exception:
+            gate = {"allow": True, "status": "", "reason": ""}
+        out_status = "queued" if gate["allow"] else "held"
         conn.execute(
-            "INSERT INTO outbox (case_id, broker_id, kind, to_addr, subject, body, status, created_at)"
-            " VALUES (?, ?, 'request', ?, ?, ?, 'queued', ?)",
-            (case_id, broker_id, b["email"], rendered["subject"], rendered["body"], now))
-        _event(conn, "queued", f"Request drafted for {b['name']} <{b['email']}>", case_id, broker_id)
-        result = "queued_email"
+            "INSERT INTO outbox (case_id, broker_id, kind, to_addr, subject, body, status, error, created_at)"
+            " VALUES (?, ?, 'request', ?, ?, ?, ?, ?, ?)",
+            (case_id, broker_id, b["email"], rendered["subject"], rendered["body"], out_status,
+             "" if gate["allow"] else gate["reason"][:500], now))
+        if gate["allow"]:
+            _event(conn, "queued", f"Request drafted for {b['name']} <{b['email']}>"
+                   + (f" (pre-send scan: {gate['status']})" if gate["status"] not in ("", "no_lookup") else ""),
+                   case_id, broker_id)
+            result = "queued_email"
+        else:
+            _event(conn, "held", f"{b['name']}: request held — {gate['reason']}", case_id, broker_id)
+            result = "held_possible" if gate["status"] == "possible" else "held_not_found"
     else:
         if not b["email"] and not b["opt_out_url"] and not b["privacy_url"]:
             _event(conn, "queued", f"{b['name']}: no email or opt-out page on file — add one or skip", case_id, broker_id)
@@ -167,15 +185,16 @@ def queue_broker(conn: sqlite3.Connection, broker_id: int, profile: dict | None 
 
 
 def queue_many(conn: sqlite3.Connection, broker_ids: list[int], profile: dict | None = None,
-               force: bool = False) -> dict:
+               force: bool = False, force_scan: bool = False) -> dict:
     profile = profile or get_profile(conn)
     if not profile_ready(profile):
         raise ValueError("Complete your profile (name, email, address) before queueing requests")
-    summary: dict = {"queued_email": 0, "queued_form": 0, "needs_contact": 0,
-                     "already_active": 0, "already_done": 0, "error": 0, "missing": 0, "errors": []}
+    summary: dict = {"queued_email": 0, "queued_form": 0, "held_possible": 0, "held_not_found": 0,
+                     "needs_contact": 0, "already_active": 0, "already_done": 0, "error": 0,
+                     "missing": 0, "errors": []}
     for bid in broker_ids:
         try:
-            res = queue_broker(conn, int(bid), profile, force=force)
+            res = queue_broker(conn, int(bid), profile, force=force, force_scan=force_scan)
         except Exception as exc:  # keep going; report at the end
             summary["error"] += 1
             summary["errors"].append({"id": bid, "error": str(exc)})
@@ -266,7 +285,7 @@ def mark_status(conn: sqlite3.Connection, case_id: int, status: str, note: str =
     if status == "action_needed":
         next_followup = add_days(today, 3)
     if status in ("removed", "rejected", "skipped"):
-        conn.execute("UPDATE outbox SET status = 'cancelled' WHERE case_id = ? AND status = 'queued'", (case_id,))
+        conn.execute("UPDATE outbox SET status = 'cancelled' WHERE case_id = ? AND status IN ('queued','held')", (case_id,))
         next_followup = ""
     if status in ("removed",):
         # nothing else to track
@@ -450,6 +469,11 @@ def _verification_summary(conn: sqlite3.Connection) -> dict:
     return verify_mod.summary(conn)
 
 
+def _privacy_summary(conn: sqlite3.Connection) -> dict:
+    from . import scans as scans_mod  # local import: scans imports cases lazily
+    return scans_mod.summary(conn)
+
+
 # --------------------------------------------------------------------------
 # Dashboard
 # --------------------------------------------------------------------------
@@ -514,6 +538,7 @@ def dashboard(conn: sqlite3.Connection) -> dict:
     outbox = {
         "queued": conn.execute("SELECT COUNT(*) AS n FROM outbox WHERE status = 'queued'").fetchone()["n"],
         "failed": conn.execute("SELECT COUNT(*) AS n FROM outbox WHERE status = 'failed'").fetchone()["n"],
+        "held": conn.execute("SELECT COUNT(*) AS n FROM outbox WHERE status = 'held'").fetchone()["n"],
         "sent": conn.execute("SELECT COUNT(*) AS n FROM outbox WHERE status IN ('sent', 'test')").fetchone()["n"],
     }
     replies = conn.execute("SELECT COUNT(*) AS n FROM messages WHERE direction = 'in'").fetchone()["n"]
@@ -536,6 +561,7 @@ def dashboard(conn: sqlite3.Connection) -> dict:
         "outbox": outbox,
         "sending": sending_health(conn),
         "verification": _verification_summary(conn),
+        "privacy": _privacy_summary(conn),
         "replies": replies,
         "attention": attention,
         "todo": todo_items,

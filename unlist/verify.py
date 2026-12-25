@@ -193,6 +193,21 @@ def _fetch(url: str, timeout: int = 20, proxy: str = "") -> tuple[int, str, str]
         return 0, url, str(exc)
 
 
+def fetch_page(conn, url: str, timeout: int = 20) -> tuple[int, str, str]:
+    """Fetch a search page using the configured network options.
+
+    solver configured → FlareSolverr/Byparr; proxy configured → _fetch(proxy=…);
+    otherwise the built-in _fetch (curl_cffi Chrome fingerprint or urllib).
+    Shared by removal verification and the data-presence scan.
+    """
+    opts = net_options(conn)
+    if opts["solver"]:
+        return _solver_fetch(opts["solver"], url)
+    if opts["proxy"]:
+        return _fetch(url, timeout=timeout, proxy=opts["proxy"])
+    return _fetch(url, timeout=timeout)
+
+
 def _solver_fetch(solver_url: str, url: str, timeout: int = 70) -> tuple[int, str, str]:
     """Fetch a page through a FlareSolverr / Byparr instance (real headless browser).
 
@@ -346,13 +361,7 @@ def check_case(conn, case_id: int, method: str = "automated") -> dict:
         url = broker.get("opt_out_url") or broker.get("website") or broker.get("privacy_url") or ""
     else:
         first, last = _name_parts(profile)
-        opts = net_options(conn)
-        if opts["solver"]:
-            http_status, final_url, body = _solver_fetch(opts["solver"], url)
-        elif opts["proxy"]:
-            http_status, final_url, body = _fetch(url, proxy=opts["proxy"])
-        else:
-            http_status, final_url, body = _fetch(url)
+        http_status, final_url, body = fetch_page(conn, url)
         status, note = interpret_page(http_status, body, first, last)
         url = final_url or url
     _store(conn, case_id, status, method, url, note, checked_at=now)

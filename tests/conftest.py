@@ -38,6 +38,18 @@ def conn(db_file):
     c.close()
 
 
+@pytest.fixture(autouse=True)
+def _offline_verify_fetch(monkeypatch):
+    """No test may hit real people-search sites: default fetch is a Cloudflare-style 403.
+    Tests needing other page content monkeypatch verify._fetch / verify.fetch_page themselves."""
+    from unlist import verify
+
+    def fake_fetch(url, timeout=20, proxy=""):
+        return 403, url, "<html><head><title>Just a moment...</title></head><body>Performing security verification</body></html>"
+
+    monkeypatch.setattr(verify, "_fetch", fake_fetch)
+
+
 @pytest.fixture()
 def ready_profile(client):
     res = client.put("/api/profile", json={

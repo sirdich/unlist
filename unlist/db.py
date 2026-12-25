@@ -133,6 +133,20 @@ CREATE TABLE IF NOT EXISTS templates (
     updated_at TEXT NOT NULL DEFAULT ''
 );
 
+CREATE TABLE IF NOT EXISTS scans (
+    id INTEGER PRIMARY KEY,
+    broker_id INTEGER NOT NULL REFERENCES brokers(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'inconclusive',
+    source TEXT NOT NULL DEFAULT 'auto',
+    url TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    matches TEXT NOT NULL DEFAULT '[]',
+    matches_count INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT '',
+    checked_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_scans_broker ON scans(broker_id);
+
 CREATE TABLE IF NOT EXISTS verifications (
     id INTEGER PRIMARY KEY,
     case_id INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,

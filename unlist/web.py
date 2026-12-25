@@ -8,7 +8,7 @@ from datetime import date
 
 from flask import Flask, g, jsonify, render_template, request
 
-from . import __version__, ai, brokers, cases, config, db, inbox, letters, mailer, statutes, verify
+from . import __version__, ai, brokers, cases, config, db, inbox, letters, mailer, scans, statutes, verify
 
 TEMPLATE_LABELS = {
     "request_ccpa": "Request — California (CCPA/CPRA)",
@@ -183,7 +183,8 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
                 clean_ids.append(int(i))
             except (TypeError, ValueError):
                 raise ValueError("invalid broker id")
-        summary = cases.queue_many(c, clean_ids, force=bool(data.get("force")))
+        summary = cases.queue_many(c, clean_ids, force=bool(data.get("force")),
+                                   force_scan=bool(data.get("force_scan")))
         c.commit()
         return jsonify({"summary": summary, "dashboard": cases.dashboard(c),
                         "outbox_queued": c.execute("SELECT COUNT(*) AS n FROM outbox WHERE status='queued'").fetchone()["n"]})
@@ -383,6 +384,66 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
     def api_inbox_poll():
         c = conn_()
         res = inbox.poll_inbox(c)
+        c.commit()
+        return jsonify({**res, "dashboard": cases.dashboard(c)})
+
+    # ----------------------------------------------------------------- scan
+    @app.get("/api/scan")
+    def api_scan():
+        c = conn_()
+        profile = cases.get_profile(c)
+        latest_map = scans.latest_all(c)
+        items = []
+        for b in scans.searchable_brokers(c, profile):
+            case = c.execute("SELECT id, status FROM cases WHERE broker_id = ?", (b["id"],)).fetchone()
+            items.append({
+                "broker_id": b["id"], "name": b["name"], "slug": b["slug"],
+                "website": b.get("website") or "", "opt_out_url": b.get("opt_out_url") or "",
+                "method": b.get("method") or "", "email": b.get("email") or "",
+                "case_id": case["id"] if case else None, "case_status": case["status"] if case else None,
+                "scan": latest_map.get(b["id"]),
+            })
+        summary = scans.summary(c, profile)
+        question_items = [it for it in items if it["scan"] and it["scan"]["status"] == "possible"]
+        return jsonify({
+            "summary": summary, "searchable": items, "questions": question_items,
+            "no_lookup": max(0, brokers.broker_count(c) - len(items)),
+            "scan_ttl_days": scans.SCAN_TTL_DAYS,
+        })
+
+    @app.post("/api/scan/run")
+    def api_scan_run():
+        c = conn_()
+        data = body()
+        ids = data.get("broker_ids")
+        if ids is not None and not isinstance(ids, list):
+            raise ValueError("broker_ids must be a list")
+        results = scans.run(c, ids)
+        db.add_event(c, "scan", f"Scanned {len(results)} searchable site(s)")
+        c.commit()
+        return jsonify({"results": results, "dashboard": cases.dashboard(c)})
+
+    @app.post("/api/scan/match")
+    def api_scan_match():
+        c = conn_()
+        data = body()
+        try:
+            index = int(data.get("index"))
+            broker_id = int(data.get("broker_id"))
+        except (TypeError, ValueError):
+            raise ValueError("broker_id and index are required")
+        scan = scans.confirm_match(c, broker_id, index, str(data.get("verdict") or ""))
+        c.commit()
+        return jsonify({"scan": scan, "dashboard": cases.dashboard(c)})
+
+    @app.post("/api/scan/override")
+    def api_scan_override():
+        c = conn_()
+        try:
+            broker_id = int(body().get("broker_id"))
+        except (TypeError, ValueError):
+            raise ValueError("broker_id is required")
+        res = scans.override(c, broker_id)
         c.commit()
         return jsonify({**res, "dashboard": cases.dashboard(c)})
 

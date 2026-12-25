@@ -65,6 +65,12 @@ queue to brokers.
   no direct email; every action is logged and reversible in the UI.
 - **Deadline tracking** — every sent request gets a legal deadline; overdue
   cases and replies that need action surface on the dashboard.
+- **Scan & privacy health** — a **Scan** page checks which searchable
+  people-search sites actually list your data, asks you to confirm ambiguous
+  name matches, gates request emails on the result (held until confirmed when
+  a match is possible, held when nothing is found unless you choose *Send
+  anyway*), and turns the findings into a 0–100 privacy-health score shown on
+  the dashboard.
 - **Removal verification** — when a broker confirms removal (a reply
   classified *removed*, or you mark it), unlist schedules a re-check of the
   broker's public search for your name (default 7 days, configurable). The
@@ -142,8 +148,8 @@ Then:
 ```bash
 docker compose up -d --build        # http://127.0.0.1:8787, data in the unlist-data volume
 # or without compose:
-docker build -t unlist:0.1.7 .
-docker run -d --name unlist -p 127.0.0.1:8787:8787 -v unlist-data:/data unlist:0.1.7
+docker build -t unlist:0.1.8 .
+docker run -d --name unlist -p 127.0.0.1:8787:8787 -v unlist-data:/data unlist:0.1.8
 ```
 
 - The container starts as root only long enough to `chown /data` to **PUID:PGID**
@@ -180,9 +186,9 @@ starts as root.
 
 | Route | How |
 |---|---|
-| **Registry (recommended)** | From any machine with Docker: `docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/sirdich/unlist:0.1.7 --push .` (or `make push`). Or push the repo to GitHub and tag `v0.1.7` — the included workflow `.github/workflows/docker-publish.yml` runs the tests and publishes a multi-arch image to `ghcr.io/<owner>/unlist` (this repo: `ghcr.io/sirdich/unlist`). Make the GHCR package public, or add registry credentials in TrueNAS under **Apps → Settings → Registries** for a private one. |
-| **Build on the NAS over SSH** | Copy/clone the repo onto the NAS and run `sudo docker build -t unlist:0.1.7 .` (the Docker CLI is present on 24.10+ once Apps are enabled). Then use `image: unlist:0.1.7` in the YAML. |
-| **Load a tarball** | `docker save unlist:0.1.7 \| gzip > unlist-0.1.7.tar.gz`, `scp` it to the NAS, `sudo docker load -i unlist-0.1.7.tar.gz`, then use `image: unlist:0.1.7`. |
+| **Registry (recommended)** | From any machine with Docker: `docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/sirdich/unlist:0.1.8 --push .` (or `make push`). Or push the repo to GitHub and tag `v0.1.8` — the included workflow `.github/workflows/docker-publish.yml` runs the tests and publishes a multi-arch image to `ghcr.io/<owner>/unlist` (this repo: `ghcr.io/sirdich/unlist`). Make the GHCR package public, or add registry credentials in TrueNAS under **Apps → Settings → Registries** for a private one. |
+| **Build on the NAS over SSH** | Copy/clone the repo onto the NAS and run `sudo docker build -t unlist:0.1.8 .` (the Docker CLI is present on 24.10+ once Apps are enabled). Then use `image: unlist:0.1.8` in the YAML. |
+| **Load a tarball** | `docker save unlist:0.1.8 \| gzip > unlist-0.1.8.tar.gz`, `scp` it to the NAS, `sudo docker load -i unlist-0.1.8.tar.gz`, then use `image: unlist:0.1.8`. |
 
 Only `linux/amd64` matters for x86-64 NAS boxes; include `linux/arm64` if you
 also run it on ARM.
@@ -195,7 +201,7 @@ your image, dataset path, timezone and PUID/PGID:
 ```yaml
 services:
   unlist:
-    image: ghcr.io/sirdich/unlist:0.1.7
+    image: ghcr.io/sirdich/unlist:0.1.8
     restart: unless-stopped
     ports:
       - "8787:8787"
@@ -226,7 +232,7 @@ normal Dockge stack:
    | `PUID` / `PGID` | `568` / `568` | owner of `/data` (568 = TrueNAS `apps` user); the entrypoint chowns the dataset, then drops to this uid |
    | `UNLIST_PORT` | `8787` | published port (the container port stays 8787) |
    | `UNLIST_BIND_IP` | `0.0.0.0` | `127.0.0.1` or a LAN IP narrows exposure |
-   | `UNLIST_TAG` | `latest` | image tag — `latest` tracks every tested build from `main`; pin a release with `0.1.7` (or `0.1` / `main`) |
+   | `UNLIST_TAG` | `latest` | image tag — `latest` tracks every tested build from `main`; pin a release with `0.1.8` (or `0.1` / `main`) |
    | `OLLAMA_API_KEY` | empty | optional — Ollama Cloud API key for AI help; leave empty to set it in Settings → AI help |
    | `OLLAMA_MODEL` | empty | optional — model for AI help (e.g. `gpt-oss:120b`); empty = default or the value saved in Settings |
 
@@ -299,7 +305,7 @@ Tailscale/WireGuard over exposing 8787.
 **Updating:** pull/build the new tag, then edit the app YAML in TrueNAS
 (Apps → Installed → unlist) and redeploy; `/data` is untouched. With Dockge
 the stack tracks `latest` with `pull_policy: always`, so **Deploy** pulls the
-newest image; to pin a release set `UNLIST_TAG=0.1.7` in the stack’s `.env`
+newest image; to pin a release set `UNLIST_TAG=0.1.8` in the stack’s `.env`
 and **Deploy**. **Restart** alone never pulls.
 
 **Backups:** `/mnt/tank/apps/unlist/unlist.db` is the whole app state — add the
@@ -442,6 +448,73 @@ even without Gmail; egress port 587 blocked on the network (then try 465).
     link.
 - Treat the classification as a first pass; the reply text and a status
   selector are right there.
+
+## Scan & privacy health
+
+A **Scan** page in the sidebar (`#/scan`) checks whether searchable brokers
+actually list your data — and gates request emails on the result.
+
+### What it checks
+
+Only brokers with a public people-search lookup can be scanned (`SEARCH_TEMPLATES`
+in `unlist/verify.py`: Whitepages, Radaris, ThatsThem, Nuwber, PeopleFinders,
+TruePeopleSearch, CyberBackgroundChecks, SearchPeopleFree — 8 in the bundled
+registry). The scan fetches the prepared search URL for your name (same fetch
+path as removal verification: Chrome TLS fingerprint via `curl_cffi`, plus the
+optional US proxy or FlareSolverr/Byparr solver) and parses it into candidate
+matches:
+
+| Result | Meaning |
+|---|---|
+| **Listed — found** | a result matched your name **plus** a strong identifier (street address, postal code or phone) |
+| **Possible match — confirm** | results mention your name with only weak signals (city / state / age) — **you are asked** whether each candidate is you |
+| **Not listed** | the search page says “no results” for your name |
+| **Blocked** | Cloudflare/WAF/geo block or HTTP error — not a finding |
+| **Inconclusive** | the page neither shows nor denies a match |
+| **Override** | you chose to send anyway |
+
+Each candidate shows a text snippet and the identifiers that matched, with
+**Yes, that’s me** / **Not me** buttons. Confirming one marks the broker
+*found*; dismissing all marks it *not listed*. The registry’s other ~800
+brokers have no public search to check (marketing data brokers, credit
+bureaus, platforms).
+
+### Pre-send gate — before any email goes out
+
+When an email-capable searchable broker is queued — and again in the outbox
+worker right before a request email is sent — `scans.pre_send_gate()` is
+consulted (a scan runs first when none exists or the latest is older than
+14 days):
+
+- **found** / **override** → the request goes out normally;
+- **possible** → the draft is **held** (`outbox.status = 'held'`) until you
+  answer on the Scan page; confirming “that’s me” releases it automatically;
+- **not listed** → the draft is held until you click **Send anyway** on the
+  Scan page (marks an override, releases the held draft, and queues the
+  broker if it had no case yet);
+- **blocked / inconclusive** → cannot be verified, so the request proceeds as
+  before (the scan is recorded, never treated as a finding).
+
+Held items appear in the Outbox with the reason and a link to the Scan page;
+emails that were queued before this feature are gated the same way when the
+worker reaches them. API: `GET /api/scan`, `POST /api/scan/run {broker_ids?}`,
+`POST /api/scan/match {broker_id, index, verdict: me|not_me}`,
+`POST /api/scan/override {broker_id}`.
+
+### Privacy health score
+
+0–100, shown on the Scan page and as a chip on the dashboard (higher = less
+exposed):
+
+    score = 100 − 70 × (found + 0.75 × possible) / max(checked, 1)
+    checked = found + possible + not_found
+
+- 100 = nothing found; 30 = listed at every site we could check.
+- Unconfirmed “possible” matches count ¾ until you answer them.
+- Blocked, inconclusive, override and unscanned sites count neither way —
+  the coverage line (“N of M searchable sites checked”) tells you how
+  complete the picture is; with nothing checked the score shows `—`.
+- Grades: ≥ 85 Good · 70–84 Fair · 50–69 Poor · < 50 High exposure.
 
 ## Verifying removals
 
@@ -595,10 +668,10 @@ are tagged `us`, so a UK user does not get 600 US email requests.
 
 ```bash
 uv pip install -e '.[dev]'
-.venv/bin/python -m pytest        # 117 tests
+.venv/bin/python -m pytest        # 129 tests
 ```
 
-The suite (117 tests) covers seed import and merging, region filtering,
+The suite (129 tests) covers seed import and merging, region filtering,
 profile/regime suggestion, queueing (email + manual), dry-run/test-recipient/
 failure paths, real SMTP delivery through an in-process `aiosmtpd` server, the
 worker thread, follow-ups, deadline/overdue calculation, status changes,
@@ -606,7 +679,9 @@ template rendering and reset, the printable letter, reply classification, IMAP
 polling against a fake IMAP server, reply-link extraction + purpose labels, curated overrides and brand→parent coverage, secret handling, sending-health reporting,
 the daily cap, auto-pause after repeated failures + retry-all, actionable
 Gmail 534 errors, the SMTP probe, draft re-rendering on profile/template
-changes, removal verification (scheduling on removal, page interpretation,
+changes, the data-presence scan and privacy-health score (candidate parsing,
+pre-send gate at queue and worker time, hold/confirm/override, score maths),
+removal verification (scheduling on removal, page interpretation,
 automated/manual checks, reopen-on-still-listed, worker hook, proxy/solver
 network options), the AI help agent (Ollama Cloud settings/env fallback, tool-calling
 loop with repeated-call guard and a final no-tools summary, every tool, error
@@ -635,20 +710,21 @@ unlist/
     mailer.py         SMTP delivery, outbox worker thread
     ai.py             AI help: Ollama Cloud client, tools, triage prompt, agent loop
     verify.py         removal verification: search URLs, page checks, manual recording
+    scans.py          data-presence scan, pre-send gate, privacy-health score
     inbox.py          IMAP polling, reply matching + classification
     statutes.py       legal regimes, deadlines, coverage matching
     templates/        index.html (SPA shell), letter.html (print letter)
     static/           app.js, style.css
     data/seed/        bundled registry + ATTRIBUTION.md
   scripts/build_seed.py
-  docs/                       screenshots (dashboard, AI help, reply links, opt-out coverage, verification, …)
+  docs/                       screenshots (dashboard, scan, AI help, reply links, opt-out coverage, verification, …)
   docker/entrypoint.sh        PUID/PGID chown, then drops privileges
   deploy/truenas-compose.yaml TrueNAS SCALE 24.10+ "Install via YAML" template
   deploy/dockge-compose.yaml  Dockge stack for TrueNAS (env-var driven)
   deploy/dockge.env.example   sample .env for the Dockge stack
   deploy/unlist.service
   .github/workflows/docker-publish.yml   tests → multi-arch image → GHCR
-  tests/              117 pytest tests (incl. AI help, verification, entrypoint + packaging checks)
+  tests/              129 pytest tests (incl. scan, AI help, verification, entrypoint + packaging checks)
   Dockerfile, docker-compose.yml, .dockerignore, Makefile, pyproject.toml
 ```
 

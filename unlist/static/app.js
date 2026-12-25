@@ -17,7 +17,11 @@ const S = {
   manualFollowup: null,
   ai: { caseId: null, messages: [], lastActions: null, lastError: '', busy: false,
         configured: false, enabled: true, model: '', base_url: '', cases: [], models: null },
+  scan: null,
 };
+
+const SCAN_LABELS = { found: 'Listed — found', possible: 'Possible match — confirm', not_found: 'Not listed', blocked: 'Blocked (Cloudflare/WAF)', inconclusive: 'Inconclusive', override: 'Send anyway (override)', unscanned: 'Not scanned', no_lookup: 'No public lookup' };
+const SCAN_CHIPS = { found: 'chip-rejected', possible: 'chip-warn', not_found: 'chip-ok', blocked: 'chip-skipped', inconclusive: 'chip-warn', override: 'chip-warn', unscanned: 'chip-skipped', no_lookup: 'chip-skipped' };
 
 /* ------------------------------------------------------------------ utils */
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -129,7 +133,13 @@ function updateChrome() {
   navAtt.textContent = attention || '';
   navAtt.classList.toggle('hot', (d.overdue || 0) > 0);
   navAtt.classList.toggle('warn', (d.overdue || 0) === 0 && attention > 0);
-  $('#nav-outbox').textContent = (d.outbox.queued + d.outbox.failed) || '';
+  $('#nav-outbox').textContent = (d.outbox.queued + d.outbox.failed + (d.outbox.held || 0)) || '';
+  const navScan = $('#nav-scan');
+  if (navScan) {
+    const qn = (d.privacy && d.privacy.possible) || 0;
+    navScan.textContent = qn || '';
+    navScan.classList.toggle('hot', qn > 0);
+  }
   const pill = $('#mode-pill');
   if (s.worker_paused) { pill.className = 'mode-pill paused'; pill.textContent = 'SENDING PAUSED'; }
   else if (s.dry_run) { pill.className = 'mode-pill test'; pill.textContent = 'TEST MODE'; }
@@ -183,7 +193,7 @@ function sendingCardHtml() {
     <div class="sending-grid mt12">
       <div><div class="lbl">Last successful send</div><div class="val">${h.last_success_at ? fmtDateTime(h.last_success_at) + (h.last_success_to ? ' → ' + esc(h.last_success_to) : '') : '<span class="muted">nothing sent yet</span>'}</div></div>
       <div><div class="lbl">Last attempt</div><div class="val">${attempt}</div></div>
-      <div><div class="lbl">Queue</div><div class="val">${h.queued_total || 0} queued · ${h.sent_total || 0} sent · ${h.failed_total || 0} failed</div>${h.daily_limit_reached ? '<div class="subline overdue-text">daily limit reached</div>' : ''}</div>
+      <div><div class="lbl">Queue</div><div class="val">${h.queued_total || 0} queued · ${(S.state.dashboard.outbox && S.state.dashboard.outbox.held) || 0} held · ${h.sent_total || 0} sent · ${h.failed_total || 0} failed</div>${h.daily_limit_reached ? '<div class="subline overdue-text">daily limit reached</div>' : ''}</div>
       <div><div class="lbl">Last error</div><div class="val ${h.failing && h.last_error ? 'overdue-text' : 'muted'}">${h.last_error ? esc(h.last_error.slice(0, 200)) : '—'}</div>${h.last_error_at ? `<div class="subline">${fmtDateTime(h.last_error_at)}${h.last_error_to ? ' · ' + esc(h.last_error_to) : ''}</div>` : ''}</div>
     </div>
   </div>`;
@@ -207,7 +217,7 @@ function outboxStatusHtml() {
     <div class="row mt8 small">
       <span class="muted">Last successful send:</span> <span>${h.last_success_at ? fmtDateTime(h.last_success_at) + (h.last_success_to ? ' → ' + esc(h.last_success_to) : '') : 'nothing sent yet'}</span>
       <span class="muted">· Last attempt:</span> <span>${h.last_attempt_at ? fmtDateTime(h.last_attempt_at) + ' (' + esc(h.last_attempt_status) + ')' : 'none'}</span>
-      <span class="muted">· ${h.queued_total || 0} queued · ${h.failed_total || 0} failed</span>
+      <span class="muted">· ${h.queued_total || 0} queued · ${(st.dashboard.outbox && st.dashboard.outbox.held) || 0} held · ${h.failed_total || 0} failed</span>
     </div>
     ${h.last_error ? `<div class="subline mt8 ${bad ? 'overdue-text' : ''}">Last error (${fmtDateTime(h.last_error_at)}${h.last_error_to ? ', ' + esc(h.last_error_to) : ''}): ${esc(h.last_error.slice(0, 300))}</div>` : ''}
     <p class="hint mt8">${s.dry_run
@@ -233,6 +243,7 @@ function renderRoute() {
   window.scrollTo(0, 0);
   switch (S.route) {
     case 'brokers': renderBrokersPage(view); break;
+    case 'scan': renderScanPage(view); break;
     case 'cases': renderCasesPage(view); break;
     case 'outbox': renderOutboxPage(view); break;
     case 'inbox': renderInboxPage(view); break;
@@ -281,7 +292,10 @@ function renderDashboard(view) {
   <div class="card">
     <div class="row between">
       <h2>Your removal progress</h2>
-      <span class="pill-note">${hasRegime ? `${prog.relevant} brokers cover ${esc(d.regime.label)} · ${d.brokers.total} in registry` : `${d.brokers.total} brokers in registry — set your location in Profile to filter by law`}</span>
+      <div class="row">
+        <span class="pill-note">${hasRegime ? `${prog.relevant} brokers cover ${esc(d.regime.label)} · ${d.brokers.total} in registry` : `${d.brokers.total} brokers in registry — set your location in Profile to filter by law`}</span>
+        <a class="pill-note" href="#/scan" style="text-decoration:none" title="Privacy health from the latest data-presence scan">🩺 Privacy health: ${d.privacy && d.privacy.score !== null && d.privacy.score !== undefined ? `${d.privacy.score}/100 · ${esc(d.privacy.grade)}` : 'not scanned yet — open Scan'}${d.privacy && d.privacy.possible ? ` · ${d.privacy.possible} to confirm` : ''}</a>
+      </div>
     </div>
     <div class="progress-wrap">
       <div class="progress" role="img" aria-label="Removal progress">
@@ -547,10 +561,13 @@ async function queueIds(ids, btn) {
       const parts = [];
       if (s.queued_email) parts.push(`${s.queued_email} email request${s.queued_email > 1 ? 's' : ''} queued`);
       if (s.queued_form) parts.push(`${s.queued_form} manual opt-out${s.queued_form > 1 ? 's' : ''} added to to-do`);
+      if (s.held_possible) parts.push(`${s.held_possible} held — possible match, confirm on Scan`);
+      if (s.held_not_found) parts.push(`${s.held_not_found} held — no listing found`);
       if (s.already_active) parts.push(`${s.already_active} already in progress`);
       if (s.already_done) parts.push(`${s.already_done} already done`);
       if (s.error) parts.push(`${s.error} failed`);
-      toast(parts.join(' · ') || 'Nothing queued', s.error ? 'warn' : 'ok');
+      toast(parts.join(' · ') || 'Nothing queued', (s.error || s.held_possible || s.held_not_found) ? 'warn' : 'ok');
+      if (s.held_possible || s.held_not_found) toast('Pre-send scan held some requests — open the Scan page to confirm matches or choose “Send anyway”.', 'warn');
       if (S.state.settings.dry_run && s.queued_email) toast('Test mode is on — drafts wait in the outbox. Turn it off in Settings to send.', 'warn');
       S.brokers.selected.clear();
       await refreshState();
@@ -853,13 +870,13 @@ async function loadOutbox() {
     if (!wrap) return;
     if (!data.items.length) { wrap.innerHTML = `<div class="card"><div class="empty"><strong>Outbox is empty</strong>Queue email-ready brokers from the Brokers page and their requests appear here.</div></div>`; return; }
     const badge = (st) => {
-      const map = { queued: 'queued', sent: 'removed', failed: 'rejected', cancelled: 'skipped', test: 'action_needed' };
+      const map = { queued: 'queued', sent: 'removed', failed: 'rejected', cancelled: 'skipped', test: 'action_needed', held: 'warn' };
       return `<span class="chip chip-${map[st] || 'replied'}">${esc(st)}</span>`;
     };
     let rows = '';
     for (const o of data.items) {
-      const canCancel = ['queued', 'failed', 'test'].includes(o.status);
-      const canRetry = o.status === 'failed';
+      const canCancel = ['queued', 'failed', 'test', 'held'].includes(o.status);
+      const canRetry = ['failed', 'held'].includes(o.status);
       rows += `<tr>
         <td class="num dim">#${o.id}</td>
         <td><span class="b-name">${esc(o.broker_name || '—')}</span><div class="subline">${esc(o.kind)}</div></td>
@@ -868,6 +885,7 @@ async function loadOutbox() {
           <details class="fold mt8"><summary>View message</summary><pre>${esc(o.body)}</pre></details></td>
         <td>${badge(o.status)}<div class="subline">${o.processed_at ? fmtDateTime(o.processed_at) : 'waiting'}</div></td>
         <td class="right nowrap">
+          ${o.status === 'held' ? `<a class="btn sm" href="#/scan">Scan page</a>` : ''}
           ${canRetry ? `<button class="btn sm" data-action="retry-outbox" data-id="${o.id}">Retry</button>` : ''}
           ${canCancel ? `<button class="btn sm ghost" data-action="cancel-outbox" data-id="${o.id}">Cancel</button>` : ''}
         </td>
@@ -876,7 +894,7 @@ async function loadOutbox() {
     wrap.innerHTML = `<div class="card table-wrap"><table class="table">
       <thead><tr><th>#</th><th>Broker</th><th>To</th><th>Message</th><th>Status</th><th></th></tr></thead>
       <tbody>${rows}</tbody></table>
-      <div class="table-foot"><span>${data.items.length} message${data.items.length === 1 ? '' : 's'} shown · ${S.state.dashboard.outbox.queued} queued · ${S.state.dashboard.outbox.failed} failed</span></div></div>`;
+      <div class="table-foot"><span>${data.items.length} message${data.items.length === 1 ? '' : 's'} shown · ${S.state.dashboard.outbox.queued} queued · ${S.state.dashboard.outbox.held || 0} held · ${S.state.dashboard.outbox.failed} failed</span></div></div>`;
   } catch (e) { toast(e.message, 'err'); }
 }
 
@@ -920,6 +938,117 @@ async function loadReplies() {
     html += `</div>`;
     wrap.innerHTML = html;
   } catch (e) { toast(e.message, 'err'); }
+}
+
+/* -------------------------------------------------------------------- scan */
+async function renderScanPage(view) {
+  view.innerHTML = `<div class="card"><div class="loading">Loading scan…</div></div>`;
+  try {
+    S.scan = await api('/api/scan');
+  } catch (e) {
+    view.innerHTML = `<div class="card"><p class="muted">${esc(e.message)}</p></div>`;
+    return;
+  }
+  drawScanPage(view);
+}
+
+function drawScanPage(view) {
+  const data = S.scan; const s = data.summary || {};
+  const score = s.score;
+  const hasScore = score !== null && score !== undefined;
+  const scoreColor = !hasScore ? 'var(--muted)' : score >= 85 ? 'var(--green)' : score >= 70 ? 'var(--amber)' : score >= 50 ? '#fb923c' : 'var(--red)';
+  const gradeChip = !hasScore ? 'chip-skipped' : score >= 85 ? 'chip-ok' : score >= 70 ? 'chip-warn' : score >= 50 ? 'chip-warn' : 'chip-crit';
+  const qs = data.questions || [];
+  const items = data.searchable || [];
+  let html = `
+  <div class="page-head">
+    <div>
+      <h1>Scan</h1>
+      <p class="sub">Check whether searchable sites actually list your data <strong>before</strong> any request email goes out — and see your privacy health on the open web.</p>
+    </div>
+    <div class="head-actions"><button class="btn primary" data-action="scan-all">↻ Scan all searchable sites</button></div>
+  </div>
+  <div class="grid cols-2">
+    <div class="card">
+      <h2>Privacy health</h2>
+      <div class="score-row">
+        <div class="score-num" style="color:${scoreColor}">${hasScore ? score : '—'}<span>/100</span></div>
+        <div class="grow">
+          <div class="row">
+            <span class="chip ${gradeChip}">${esc(s.grade || 'Not scanned')}</span>
+            <span class="muted small">${s.checked || 0} of ${s.checkable || 0} searchable sites checked${s.last_scan_at ? ' · last ' + fmtDateTime(s.last_scan_at) : ''}</span>
+          </div>
+          <div class="progress mt8" style="height:8px"><span style="width:${hasScore ? score : 0}%;background:${scoreColor}"></span></div>
+          <p class="hint mt8">The more sites list your data, the lower the score: 100 = nothing found, 30 = listed everywhere we can check. Unconfirmed “possible” matches count ¾ until you answer them. Blocked or unscanned sites count neither way — the coverage line above tells you how complete the picture is.</p>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Breakdown</h2>
+      <div class="sending-grid mt8">
+        <div><div class="lbl">Listed (found)</div><div class="val">${s.found || 0}</div></div>
+        <div><div class="lbl">Possible — ask me</div><div class="val">${s.possible || 0}</div></div>
+        <div><div class="lbl">Not listed</div><div class="val">${s.not_found || 0}</div></div>
+        <div><div class="lbl">Blocked / inconclusive</div><div class="val">${(s.blocked || 0) + (s.inconclusive || 0)}</div></div>
+        <div><div class="lbl">Override (send anyway)</div><div class="val">${s.override || 0}</div></div>
+        <div><div class="lbl">Not scanned yet</div><div class="val">${s.unscanned || 0}</div></div>
+        <div><div class="lbl">Searchable sites</div><div class="val">${s.checkable || 0}</div></div>
+        <div><div class="lbl">Other brokers (no lookup)</div><div class="val">${data.no_lookup || 0}</div></div>
+      </div>
+    </div>
+  </div>`;
+
+  if (qs.length) {
+    html += `<div class="card mt12">
+      <h2>Needs your answer <span class="pill-note">${qs.length}</span></h2>
+      <p class="hint">The scan found name matches it can't safely attribute to you. Tell unlist whether each is you — the score updates and any held email request is released as soon as you confirm one.</p>
+      <div class="stack mt12">`;
+    for (const q of qs) {
+      const sc = q.scan || {};
+      html += `<div class="card" style="background:var(--bg-2)">
+        <div class="row between">
+          <div><span class="b-name">${esc(q.name)}</span> <span class="chip chip-warn">possible match</span></div>
+          <div class="row">${sc.url ? `<a class="btn sm link-out" href="${esc(sc.url)}" target="_blank" rel="noopener noreferrer" title="${esc(sc.url)}">↗ Open search page</a>` : ''}</div>
+        </div>`;
+      (sc.matches || []).forEach((m, i) => {
+        html += `<div class="msg mt8">
+          <div class="msg-body">${esc(m.snippet)}</div>
+          <div class="row mt8">
+            <span class="muted small">${esc((m.reasons || []).join(' · ') || 'name match only')}</span><span class="grow"></span>
+            ${m.verdict === 'me' ? '<span class="chip chip-rejected">you said: that’s me</span>' : m.verdict === 'not_me' ? '<span class="chip chip-ok">you said: not me</span>' :
+              `<button class="btn sm red" data-action="scan-match" data-id="${q.broker_id}" data-index="${i}" data-verdict="me">Yes, that’s me</button>
+               <button class="btn sm green" data-action="scan-match" data-id="${q.broker_id}" data-index="${i}" data-verdict="not_me">Not me</button>`}
+          </div>
+        </div>`;
+      });
+      html += `</div>`;
+    }
+    html += `</div></div>`;
+  }
+
+  html += `<div class="card mt12">
+    <h2>Searchable sites <span class="pill-note">${items.length}</span></h2>
+    <p class="hint">These brokers have a public people-search that can be checked automatically. <strong>Before any request email is sent</strong>, unlist checks here first: a found listing goes out normally · a <em>possible</em> match is held until you answer above · <em>not listed</em> is held unless you choose “Send anyway”. Blocked / inconclusive checks can't verify anything, so those requests go out as before.</p>
+    <div class="list mt12">`;
+  for (const it of items) {
+    const sc = it.scan; const st = sc ? sc.status : 'unscanned';
+    html += `<div class="list-item">
+      <div class="grow">
+        <div class="title">${esc(it.name)} <span class="chip ${SCAN_CHIPS[st] || ''}">${esc(SCAN_LABELS[st] || st)}</span>${it.case_id ? ' ' + statusChip(it.case_status) : ''}</div>
+        <div class="desc">${sc ? esc(sc.summary || '') + (sc.checked_at ? ' · ' + fmtDateTime(sc.checked_at) : '') : 'Not scanned yet — run a scan to check this site.'}</div>
+        ${sc && sc.url ? `<div class="subline"><a class="mono" href="${esc(sc.url)}" target="_blank" rel="noopener noreferrer">${esc(sc.url)}</a></div>` : ''}
+        ${sc && sc.matches && sc.matches.length && st !== 'possible' ? (sc.matches || []).slice(0, 2).map((m) => `<div class="quote">${esc(m.snippet)}</div>`).join('') : ''}
+      </div>
+      <div class="row">
+        <button class="btn sm" data-action="scan-one" data-id="${it.broker_id}">Scan now</button>
+        ${['not_found', 'possible', 'inconclusive'].includes(st) ? `<button class="btn sm ghost" data-action="scan-override" data-id="${it.broker_id}" title="Queue / release a request even though the scan did not confirm your data is there">Send anyway</button>` : ''}
+      </div>
+    </div>`;
+  }
+  html += `</div>
+    <p class="hint mt8">The other ${data.no_lookup || 0} brokers in the registry have no public people-search to check (marketing data brokers, credit bureaus, platforms) — requests to those go out as before. Sites that answer with Cloudflare/WAF/geo blocks show as <em>Blocked</em>: open their search link from an unblocked connection (e.g. a US VPN) and use Yes / Not me above, or set a US proxy in Settings → Removal verification — network, then Scan now.</p>
+  </div>`;
+  view.innerHTML = html;
 }
 
 /* ---------------------------------------------------------------- AI help */
@@ -1554,6 +1683,58 @@ document.addEventListener('click', async (e) => {
           try {
             const res = await api('/api/settings/test-email', { method: 'POST' });
             toast(`Test email sent to ${res.to} — check that mailbox`, 'ok');
+          } catch (err) { toast(err.message, 'err'); }
+        });
+        break;
+      }
+      case 'scan-all': {
+        await withBusy(el, async () => {
+          try {
+            const res = await api('/api/scan/run', { method: 'POST', body: {} });
+            const counts = {};
+            (res.results || []).forEach((r) => { counts[r.status] = (counts[r.status] || 0) + 1; });
+            toast((res.results || []).length ? `Scanned ${res.results.length} site(s): ` + Object.entries(counts).map(([k, v]) => `${v} ${SCAN_LABELS[k] || k}`).join(' · ') : 'No searchable sites to scan', 'ok');
+            if (res.dashboard) { S.state.dashboard = res.dashboard; await refreshState(); }
+            await renderScanPage($('#view'));
+            await rerenderList();
+          } catch (err) { toast(err.message, 'err'); }
+        });
+        break;
+      }
+      case 'scan-one': {
+        await withBusy(el, async () => {
+          try {
+            const res = await api('/api/scan/run', { method: 'POST', body: { broker_ids: [Number(id)] } });
+            const r = (res.results || [])[0];
+            toast(r ? `${r.name}: ${SCAN_LABELS[r.status] || r.status}` : 'Nothing scanned', r && r.status === 'found' ? 'warn' : 'ok');
+            if (res.dashboard) { S.state.dashboard = res.dashboard; await refreshState(); }
+            await renderScanPage($('#view'));
+            await rerenderList();
+          } catch (err) { toast(err.message, 'err'); }
+        });
+        break;
+      }
+      case 'scan-match': {
+        await withBusy(el, async () => {
+          try {
+            const res = await api('/api/scan/match', { method: 'POST', body: { broker_id: Number(id), index: Number(el.dataset.index), verdict: el.dataset.verdict } });
+            const st = (res.scan || {}).status;
+            toast(st === 'found' ? 'Confirmed — marked as listed; held requests released' : st === 'not_found' ? 'Noted — marked as not listed for you' : 'Answer saved', 'ok');
+            if (res.dashboard) { S.state.dashboard = res.dashboard; await refreshState(); }
+            await renderScanPage($('#view'));
+            await rerenderList();
+          } catch (err) { toast(err.message, 'err'); }
+        });
+        break;
+      }
+      case 'scan-override': {
+        await withBusy(el, async () => {
+          try {
+            const res = await api('/api/scan/override', { method: 'POST', body: { broker_id: Number(id) } });
+            toast(res.queued ? 'Override saved — request queued despite the scan' : 'Override saved — held requests released', 'ok');
+            if (res.dashboard) { S.state.dashboard = res.dashboard; await refreshState(); }
+            await renderScanPage($('#view'));
+            await rerenderList();
           } catch (err) { toast(err.message, 'err'); }
         });
         break;

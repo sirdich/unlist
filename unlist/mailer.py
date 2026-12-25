@@ -341,6 +341,20 @@ def process_once(db_file: str | None = None) -> str:
         actual_to, prefix, is_test = effective_recipient(s, item["to_addr"])
         now = db.now_iso()
         today = db.today_iso()
+        # Pre-send data-presence gate: request emails to searchable brokers are held
+        # when the scan says "possible match, unconfirmed" or "no listing found".
+        if item.get("kind") == "request":
+            try:
+                from . import scans as scans_mod
+                gate = scans_mod.pre_send_gate(conn, item["broker_id"], force=False)
+            except Exception:
+                gate = {"allow": True, "status": "", "reason": ""}
+            if not gate["allow"]:
+                conn.execute("UPDATE outbox SET status='held', error=?, processed_at=? WHERE id=?",
+                             (gate["reason"][:500], now, item["id"]))
+                _event(conn, "held", f"{item['to_addr']}: {gate['reason']}", item["case_id"], item["broker_id"])
+                conn.commit()
+                return "held"
         try:
             msg_id = send_via_smtp(s, actual_to, prefix + item["subject"], item["body"])
         except Exception as exc:
@@ -431,8 +445,8 @@ def retry_outbox(conn, outbox_id: int) -> dict:
     row = conn.execute("SELECT * FROM outbox WHERE id = ?", (outbox_id,)).fetchone()
     if row is None:
         raise ValueError("outbox item not found")
-    if row["status"] not in ("failed",):
-        raise ValueError("only failed messages can be retried")
+    if row["status"] not in ("failed", "held"):
+        raise ValueError("only failed or held messages can be retried")
     conn.execute("UPDATE outbox SET status='queued', error='', processed_at='' WHERE id=?", (outbox_id,))
     return {"ok": True}
 
