@@ -1,0 +1,30 @@
+# TrueNAS SCALE 24.10 "Electric Eel" or newer (Docker-based apps).
+# Paste this into:  Apps → Discover → ⋮ (top right) → Install via YAML
+#                  Application Name: unlist
+#
+# Replace before installing:
+#   image                 ghcr.io/sirdich/unlist:0.1.0   (or unlist:0.1.0 if you built/loaded it on the NAS)
+#   /mnt/tank/apps/unlist the host dataset you created for unlist's database
+#   TZ                    your timezone (IANA name)
+#
+# Notes:
+#  - The container starts as root, chowns /data to PUID:PGID and drops back to
+#    that user. TrueNAS's built-in "apps" account is 568:568 — the default
+#    below matches an Apps-type dataset. Set PUID/PGID to your dataset owner
+#    if you changed it.
+#  - The UI has no authentication. Only publish the port on your LAN (or put
+#    an authenticating reverse proxy in front of it); do not port-forward it.
+#  - Do NOT add `build:` here: TrueNAS custom apps only pull images.
+services:
+  unlist:
+    image: ghcr.io/sirdich/unlist:0.1.0
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    volumes:
+      - /mnt/tank/apps/unlist:/data
+    environment:
+      - UNLIST_DATA_DIR=/data
+      - TZ=America/Los_Angeles
+      - PUID=568
+      - PGID=568

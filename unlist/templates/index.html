@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>unlist — data broker removal desk</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%230d1117'/><path d='M20 22c8-6 18-5 24 1M44 42c-8 6-18 5-24-1' stroke='%235b9cf8' stroke-width='5' fill='none' stroke-linecap='round'/></svg>">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <a class="brand" href="#/dashboard">
+      <span class="brand-mark">u</span>
+      <span><strong>unlist</strong><small>data broker removal desk</small></span>
+    </a>
+    <nav class="nav" id="nav">
+      <a href="#/dashboard" data-route="dashboard">Dashboard</a>
+      <a href="#/brokers" data-route="brokers">Brokers <span class="nav-count" id="nav-brokers"></span></a>
+      <a href="#/cases" data-route="cases">Cases <span class="nav-count warn" id="nav-attention"></span></a>
+      <a href="#/outbox" data-route="outbox">Outbox <span class="nav-count" id="nav-outbox"></span></a>
+      <a href="#/inbox" data-route="inbox">Inbox</a>
+      <a href="#/templates" data-route="templates">Templates</a>
+      <a href="#/profile" data-route="profile">Profile</a>
+      <a href="#/settings" data-route="settings">Settings</a>
+    </nav>
+    <div class="sidebar-foot">
+      <div id="mode-pill" class="mode-pill">…</div>
+      <div class="ver">unlist v{{ version }} · local only</div>
+    </div>
+  </aside>
+  <main class="main">
+    <div id="banner"></div>
+    <div id="view" class="view"><div class="loading">Loading…</div></div>
+  </main>
+</div>
+<div id="drawer-root"></div>
+<div id="toast-root" class="toast-root"></div>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

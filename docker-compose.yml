@@ -1,0 +1,29 @@
+# Generic Docker Compose setup (any Docker host).
+#
+#   docker compose up -d --build        →  http://127.0.0.1:8787
+#
+# For TrueNAS SCALE 24.10+ use deploy/truenas-compose.yaml instead (it mounts a
+# host dataset rather than a named volume and defaults to the TrueNAS apps UID).
+services:
+  unlist:
+    build: .
+    image: unlist:0.1.0
+    container_name: unlist
+    restart: unless-stopped
+    ports:
+      # Bound to loopback only: the UI has no login and holds your profile and
+      # mailbox credentials. To reach it from another machine, change this to
+      # "8787:8787" on a trusted LAN, or front it with an authenticating
+      # reverse proxy (Caddy, nginx + basic auth, Authelia, …).
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - unlist-data:/data
+    environment:
+      UNLIST_DATA_DIR: /data
+      TZ: UTC                # IANA name, e.g. America/Los_Angeles — affects displayed dates
+      PUID: "1000"           # container chowns /data to this uid, then drops to it
+      PGID: "1000"
+      # UNLIST_DISABLE_WORKER: "1"   # UI only, no sender thread
+
+volumes:
+  unlist-data:

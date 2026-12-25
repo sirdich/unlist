@@ -1,0 +1,42 @@
+[project]
+name = "unlist"
+version = "0.1.0"
+description = "Self-hosted data-broker removal desk — a free, local alternative to Incogni / DeleteMe"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "unlist contributors" }]
+keywords = ["privacy", "data broker", "opt-out", "GDPR", "CCPA", "self-hosted"]
+dependencies = [
+    "flask>=3.0",
+    "waitress>=3.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/sirdich/unlist"
+Repository = "https://github.com/sirdich/unlist"
+Issues = "https://github.com/sirdich/unlist/issues"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "aiosmtpd>=1.4.4",
+    "pyyaml>=6.0",
+]
+
+[project.scripts]
+unlist = "unlist.__main__:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["unlist"]
+
+[tool.setuptools.package-data]
+unlist = ["templates/*.html", "static/*", "data/seed/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

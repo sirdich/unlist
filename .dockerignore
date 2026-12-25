@@ -1,0 +1,21 @@
+# Keep the build context small: the image only needs pyproject.toml,
+# README.md, unlist/ and docker/entrypoint.sh.
+.git
+.github
+.venv
+.pytest_cache
+**/__pycache__
+**/*.pyc
+*.egg-info
+build
+dist
+docs
+tests
+scripts
+deploy
+docker-compose.yml
+Makefile
+*.db
+*.db-shm
+*.db-wal
+.env

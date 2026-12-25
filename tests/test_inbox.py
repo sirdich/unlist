@@ -1,0 +1,252 @@
+from datetime import date, timedelta
+
+import pytest
+from email.message import EmailMessage
+from email.utils import formataddr
+
+from unlist import db, inbox
+
+TODAY = date.today().isoformat()
+
+
+# --------------------------------------------------------------- classifier
+
+@pytest.mark.parametrize("subject,body,expected", [
+    ("Re: removal", "Your personal information has been removed from our site.", "removed"),
+    ("Done", "We have deleted your record and you will no longer appear in searches.", "removed"),
+    ("Re: request", "Please click the confirmation link below to verify your email.", "action_needed"),
+    ("Verification", "We need to verify your identity. Please upload a copy of your driver's license.", "action_needed"),
+    ("Re: deletion", "We cannot honor your request because we are regulated under FCRA.", "rejected"),
+    ("Re: deletion", "Your request is denied. The information is exempt.", "rejected"),
+    ("We got your email", "We have received your request. Your reference number is 12345 and we will process it.", "acknowledged"),
+    ("hello", "Thanks for reaching out! Have a great day.", "unknown"),
+    ("Re: request", "Could you please confirm your date of birth?", "action_needed"),
+    ("Re: request", "We have removed your data. Thank you.", "removed"),
+])
+def test_classify_reply(subject, body, expected):
+    assert inbox.classify_reply(subject, body) == expected
+
+
+def test_sanitize_reply_strips_quotes_and_signature():
+    raw = ("We have removed your listing.\n\nOn Mon, Jan 1, 2026 at 10:00 AM Jane <jane@example.com> wrote:\n"
+           "> Please delete my personal data. I am a California resident.\n> verify identity\n-- \nBroker Support")
+    clean = inbox.sanitize_reply(raw)
+    assert clean.startswith("We have removed your listing.")
+    assert "California resident" not in clean and "verify identity" not in clean
+    assert "Broker Support" not in clean
+
+
+# ----------------------------------------------------------- record / status
+
+def sent_case(client, conn, ready_profile):
+    b = dict(conn.execute("SELECT * FROM brokers WHERE name = 'Spokeo, Inc.'").fetchone())
+    client.post("/api/brokers/queue", json={"ids": [b["id"]]})
+    case = dict(conn.execute("SELECT * FROM cases WHERE broker_id = ?", (b["id"],)).fetchone())
+    client.post(f"/api/cases/{case['id']}/status", json={"status": "sent"})
+    return b, dict(conn.execute("SELECT * FROM cases WHERE id = ?", (case["id"],)).fetchone())
+
+
+def test_record_reply_removed_sets_case_removed(client, conn, ready_profile):
+    b, case = sent_case(client, conn, ready_profile)
+    res = inbox.record_reply(conn, case_id=case["id"], subject="Re: deletion request",
+                             body="Your information has been removed from our website.", from_addr=b["email"],
+                             message_id="<r1@spokeo.example>")
+    conn.commit()
+    assert res["classification"] == "removed" and res["status"] == "removed"
+    assert conn.execute("SELECT status FROM cases WHERE id = ?", (case["id"],)).fetchone()["status"] == "removed"
+    d = client.get("/api/dashboard").get_json()
+    assert d["counts"]["removed"] == 1 and d["replies"] == 1
+
+
+def test_record_reply_action_needed_and_ack_and_rejected(client, conn, ready_profile):
+    b, case = sent_case(client, conn, ready_profile)
+    r = inbox.record_reply(conn, case_id=case["id"], subject="Verify", body="Please verify your identity by clicking the confirmation link.", from_addr=b["email"], message_id="<r2@x>")
+    conn.commit()
+    assert r["classification"] == "action_needed" and r["status"] == "action_needed"
+    row = conn.execute("SELECT * FROM cases WHERE id = ?", (case["id"],)).fetchone()
+    assert row["next_followup_at"] == (date.today() + timedelta(days=3)).isoformat()
+
+    client.post(f"/api/cases/{case['id']}/status", json={"status": "sent"})
+    r = inbox.record_reply(conn, case_id=case["id"], subject="Re: request", body="We have received your request and will process it.", from_addr=b["email"], message_id="<r3@x>")
+    conn.commit()
+    assert r["classification"] == "acknowledged" and r["status"] == "replied"
+
+    client.post(f"/api/cases/{case['id']}/status", json={"status": "sent"})
+    r = inbox.record_reply(conn, case_id=case["id"], subject="Re: request", body="We cannot delete this record because of an exemption.", from_addr=b["email"], message_id="<r4@x>")
+    conn.commit()
+    assert r["classification"] == "rejected" and r["status"] == "replied"  # refused but user decides
+
+    # duplicate Message-ID is ignored
+    dup = inbox.record_reply(conn, case_id=case["id"], subject="x", body="y", message_id="<r4@x>")
+    assert dup["duplicate"] is True
+    assert conn.execute("SELECT COUNT(*) AS n FROM messages WHERE case_id = ? AND direction='in'", (case["id"],)).fetchone()["n"] == 3
+
+
+def test_api_paste_reply(client, conn, ready_profile):
+    b, case = sent_case(client, conn, ready_profile)
+    res = client.post(f"/api/cases/{case['id']}/reply", json={
+        "subject": "Your removal request", "body": "Your record has been deleted from our database.",
+        "from_addr": b["email"]}).get_json()
+    assert res["result"]["classification"] == "removed"
+    assert res["case"]["status"] == "removed"
+    assert any(m["direction"] == "in" and m["classification"] == "removed" for m in res["case"]["messages"])
+
+
+# -------------------------------------------------------------- matching
+
+def test_find_case_by_sender_header_and_subject(client, conn, ready_profile):
+    b, case = sent_case(client, conn, ready_profile)
+    # by broker email
+    found = inbox._find_case_for_message(conn, b["email"].upper(), "", "", "")
+    assert found and found["id"] == case["id"]
+    # by In-Reply-To referencing an outbound Message-ID
+    conn.execute(
+        "INSERT INTO messages (case_id, direction, kind, subject, message_id, created_at)"
+        " VALUES (?, 'out', 'request', 'California deletion and opt-out request — Jane A. Doe', '<abc123@example.com>', ?)",
+        (case["id"], db.now_iso()))
+    conn.commit()
+    found = inbox._find_case_for_message(conn, "unknown@elsewhere.example", "<abc123@example.com>", "", "Re: whatever")
+    assert found and found["id"] == case["id"]
+    # by subject fallback
+    found = inbox._find_case_for_message(conn, "other@elsewhere.example", "", "",
+                                         "Re: California deletion and opt-out request — Jane A. Doe")
+    assert found and found["id"] == case["id"]
+    # unknown sender + unknown subject
+    assert inbox._find_case_for_message(conn, "nobody@example.org", "", "", "Hello") is None
+
+
+# ----------------------------------------------------------- email parsing
+
+def test_extract_body_multipart_and_html():
+    msg = EmailMessage()
+    msg["Subject"] = "Re: request"
+    msg["From"] = "privacy@broker.example"
+    msg["To"] = "jane@example.com"
+    msg.set_content("Plain text reply: your data has been removed.")
+    msg.add_alternative("<html><body><p>HTML reply: your data has been removed.</p></body></html>", subtype="html")
+    parsed = inbox.message_from_bytes(msg.as_bytes()) if hasattr(inbox, "message_from_bytes") else None
+    import email as email_mod
+    parsed = email_mod.message_from_bytes(msg.as_bytes())
+    assert "Plain text reply" in inbox.extract_body(parsed)
+
+    html_only = EmailMessage()
+    html_only["Subject"] = "x"
+    html_only.set_content("<html><body><p>Hello <b>there</b></p><br>Bye</body></html>", subtype="html")
+    parsed2 = email_mod.message_from_bytes(html_only.as_bytes())
+    text = inbox.extract_body(parsed2)
+    assert "Hello there" in text and "Bye" in text and "<" not in text
+
+
+# ---------------------------------------------------------------- fake IMAP
+
+def make_raw(subject, from_addr, body, msg_id, in_reply_to=None, to_addr="jane@example.com"):
+    m = EmailMessage()
+    m["Subject"] = subject
+    m["From"] = from_addr
+    m["To"] = to_addr
+    m["Message-ID"] = msg_id
+    if in_reply_to:
+        m["In-Reply-To"] = in_reply_to
+    m.set_content(body)
+    return m.as_bytes()
+
+
+class FakeIMAP:
+    messages = {}
+    search_result = b""
+    fail_login = False
+
+    def __init__(self, host, port, timeout=30):
+        self.host, self.port = host, port
+
+    def login(self, user, password):
+        if FakeIMAP.fail_login:
+            raise inbox.imaplib.IMAP4.error("authentication failed")
+        return "OK", [b"logged in"]
+
+    def select(self, mailbox, readonly=True):
+        return "OK", [b"1"]
+
+    def uid(self, cmd, *args):
+        if cmd == "SEARCH":
+            return "OK", [FakeIMAP.search_result]
+        if cmd == "FETCH":
+            uid = int(args[0])
+            raw = FakeIMAP.messages.get(uid)
+            if raw is None:
+                return "NO", [None]
+            return "OK", [(b"1 (BODY[] {%d}" % len(raw), raw)]
+        return "NO", [None]
+
+    def logout(self):
+        return "BYE", [b""]
+
+
+@pytest.fixture()
+def fake_imap(monkeypatch):
+    FakeIMAP.messages = {}
+    FakeIMAP.search_result = b""
+    FakeIMAP.fail_login = False
+    monkeypatch.setattr("unlist.inbox.imaplib.IMAP4_SSL", FakeIMAP)
+    return FakeIMAP
+
+
+def configure_imap(client, **extra):
+    data = {"imap_host": "imap.example.com", "imap_port": 993, "imap_user": "jane@example.com",
+            "imap_password": "imap-app-pw", "imap_mailbox": "INBOX"}
+    data.update(extra)
+    assert client.put("/api/settings", json=data).status_code == 200
+
+
+def test_poll_inbox_matches_and_tracks_uids(client, conn, ready_profile, fake_imap):
+    b, case = sent_case(client, conn, ready_profile)
+    configure_imap(client)
+
+    fake_imap.search_result = b"42 43"
+    fake_imap.messages = {
+        42: make_raw("Re: California deletion request", formataddr((b["name"], b["email"])),
+                     "Your personal information has been removed from our site.", "<reply-42@spokeo.example>"),
+        43: make_raw("Newsletter", "news@unrelated.example", "Hello subscriber", "<reply-43@unrelated.example>"),
+    }
+    res = client.post("/api/inbox/poll").get_json()
+    assert res["fetched"] == 2 and res["stored"] == 2 and res["matched"] == 1 and res["new"] == 1
+    assert res["last_uid"] == 43
+
+    row = conn.execute("SELECT status FROM cases WHERE id = ?", (case["id"],)).fetchone()
+    assert row["status"] == "removed"
+    assert conn.execute("SELECT COUNT(*) AS n FROM messages WHERE direction='in'").fetchone()["n"] == 2
+    unmatched = conn.execute("SELECT * FROM messages WHERE case_id IS NULL AND direction='in'").fetchone()
+    assert unmatched["from_addr"] == "news@unrelated.example" and unmatched["classification"] == "unknown"
+
+    # second poll: search returns the highest UID again, but it must be filtered out
+    res2 = client.post("/api/inbox/poll").get_json()
+    assert res2["fetched"] == 0 and res2["stored"] == 0
+    assert conn.execute("SELECT COUNT(*) AS n FROM messages WHERE direction='in'").fetchone()["n"] == 2
+
+    # a new message with a higher UID is picked up; a confirmed-removed case is
+    # terminal, so a later "please verify" mail must not reopen it
+    fake_imap.search_result = b"44"
+    fake_imap.messages[44] = make_raw("Re: request", formataddr(("Privacy", b["email"])),
+                                      "Please confirm your request by clicking the link below.", "<reply-44@spokeo.example>",
+                                      in_reply_to="<reply-42@spokeo.example>")
+    res3 = client.post("/api/inbox/poll").get_json()
+    assert res3["fetched"] == 1 and res3["matched"] == 1
+    assert conn.execute("SELECT status FROM cases WHERE id = ?", (case["id"],)).fetchone()["status"] == "removed"
+    last = conn.execute("SELECT classification FROM messages WHERE message_id = '<reply-44@spokeo.example>'").fetchone()
+    assert last["classification"] == "action_needed"
+
+
+def test_poll_inbox_not_configured_and_login_failure(client, conn, ready_profile, fake_imap):
+    res = client.post("/api/inbox/poll")
+    assert res.status_code == 400 and "IMAP" in res.get_json()["error"]
+    configure_imap(client)
+    fake_imap.fail_login = True
+    res = client.post("/api/inbox/poll")
+    assert res.status_code == 400 and "IMAP error" in res.get_json()["error"]
+
+
+def test_replies_endpoint_lists_inbound(client, conn, ready_profile):
+    b, case = sent_case(client, conn, ready_profile)
+    client.post(f"/api/cases/{case['id']}/reply", json={"subject": "Done", "body": "Your data has been deleted.", "from_addr": b["email"]})
+    items = client.get("/api/replies").get_json()["items"]
+    assert len(items) == 1 and items[0]["classification"] == "removed" and items[0]["broker_name"] == b["name"]

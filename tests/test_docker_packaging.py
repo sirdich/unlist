@@ -1,0 +1,148 @@
+"""Packaging checks: Dockerfile/compose/TrueNAS YAML shape + entrypoint behaviour."""
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+ENTRY = ROOT / "docker" / "entrypoint.sh"
+
+
+# ------------------------------------------------------------------ entrypoint
+
+def _run_entry(args, env_extra, path_prefix=None):
+    env = os.environ.copy()
+    env.update(env_extra)
+    if path_prefix:
+        env["PATH"] = f"{path_prefix}:{env['PATH']}"
+    return subprocess.run(["sh", str(ENTRY), *args], env=env, capture_output=True, text=True, timeout=30)
+
+
+def test_entrypoint_non_root_runs_command_directly(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("running as root: the entrypoint would drop privileges instead")
+    res = _run_entry(
+        ["python3", "-c", "import os,sys; print('arg=' + sys.argv[1]); print('uid=' + str(os.getuid()))", "hello"],
+        {"UNLIST_DATA_DIR": str(tmp_path / "data"), "PUID": "1234", "PGID": "1234"},
+    )
+    assert res.returncode == 0, res.stderr
+    assert "arg=hello" in res.stdout
+    assert f"uid={os.getuid()}" in res.stdout
+
+
+def test_entrypoint_root_chowns_then_drops_to_puid(tmp_path):
+    shim = tmp_path / "bin"
+    shim.mkdir()
+    log = tmp_path / "calls.log"
+    (shim / "id").write_text("#!/bin/sh\necho 0\n")
+    (shim / "chown").write_text(f'#!/bin/sh\necho "chown $*" >> "{log}"\nexit 0\n')
+    # fake setpriv: log its invocation, skip the --options, run the rest
+    (shim / "setpriv").write_text(
+        f'#!/bin/sh\necho "setpriv $*" >> "{log}"\n'
+        'while [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"\n'
+    )
+    for f in shim.iterdir():
+        f.chmod(0o755)
+    data = tmp_path / "data"
+    res = _run_entry(
+        ["python3", "-c", "import os,sys; print('HOME=' + os.environ.get('HOME', '')); print('cmd=' + sys.argv[1])", "serve"],
+        {"UNLIST_DATA_DIR": str(data), "PUID": "568", "PGID": "568"},
+        path_prefix=str(shim),
+    )
+    assert res.returncode == 0, res.stderr
+    calls = log.read_text()
+    assert f"chown -R 568:568 {data}" in calls
+    assert "setpriv --reuid=568 --regid=568 --clear-groups env HOME=" in calls
+    assert f"HOME={data}" in res.stdout and "cmd=serve" in res.stdout
+    assert data.is_dir()
+
+
+def test_entrypoint_root_puid_zero_stays_root(tmp_path):
+    shim = tmp_path / "bin"
+    shim.mkdir()
+    (shim / "id").write_text("#!/bin/sh\necho 0\n")
+    (shim / "chown").write_text("#!/bin/sh\nexit 0\n")
+    for f in shim.iterdir():
+        f.chmod(0o755)
+    res = _run_entry(
+        ["python3", "-c", "print('ran')"],
+        {"UNLIST_DATA_DIR": str(tmp_path / "data"), "PUID": "0", "PGID": "0"},
+        path_prefix=str(shim),
+    )
+    assert res.returncode == 0, res.stderr
+    assert "ran" in res.stdout  # no setpriv shim present: would have failed if it tried to drop
+
+
+def test_entrypoint_does_not_leak_a_shell_trap_or_background_process():
+    text = ENTRY.read_text()
+    assert text.startswith("#!/bin/sh")
+    assert 'exec setpriv --reuid="$PUID" --regid="$PGID" --clear-groups' in text
+    assert "UNLIST_DATA_DIR:-/data" in text
+
+
+# ---------------------------------------------------------------- docker files
+
+def test_dockerfile_is_self_consistent():
+    text = (ROOT / "Dockerfile").read_text()
+    assert "FROM python:3.12-slim-bookworm" in text
+    assert "tzdata" in text and "util-linux" in text  # TZ + setpriv
+    assert "COPY pyproject.toml README.md ./" in text
+    assert "COPY unlist ./unlist" in text
+    assert "COPY docker/entrypoint.sh /usr/local/bin/unlist-entrypoint" in text
+    assert "pip install --no-cache-dir ." in text
+    assert 'VOLUME ["/data"]' in text and "EXPOSE 8787" in text
+    assert 'ENTRYPOINT ["unlist-entrypoint"]' in text
+    assert 'CMD ["unlist", "serve", "--host", "0.0.0.0", "--port", "8787"]' in text
+    assert "HEALTHCHECK" in text and "http://127.0.0.1:8787/healthz" in text
+    assert "USER " not in text  # the entrypoint drops privileges after chowning /data
+    # no build-time secret or host-specific path
+    assert "/home/" not in text
+
+
+def test_dockerignore_keeps_what_the_build_needs():
+    lines = {ln.strip() for ln in (ROOT / ".dockerignore").read_text().splitlines() if ln.strip() and not ln.startswith("#")}
+    needed = {"pyproject.toml", "README.md", "unlist", "docker/entrypoint.sh"}
+    for entry in lines:
+        for n in needed:
+            assert not (n == entry or n.startswith(entry.rstrip("/") + "/")), f"{entry} would exclude {n}"
+    assert "docs" in lines and "tests" in lines and ".venv" in lines
+
+
+def test_compose_files_parse_and_match_the_image_contract():
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    svc = compose["services"]["unlist"]
+    assert svc["build"] == "." and svc["image"] == "unlist:0.1.0"
+    assert svc["volumes"] == ["unlist-data:/data"]
+    assert any(":8787" in p for p in svc["ports"])
+    assert svc["environment"]["UNLIST_DATA_DIR"] == "/data"
+    assert "PUID" in svc["environment"] and "PGID" in svc["environment"] and "TZ" in svc["environment"]
+
+
+def test_truenas_compose_is_a_pull_only_custom_app():
+    text = (ROOT / "deploy" / "truenas-compose.yaml").read_text()
+    data = yaml.safe_load(text)
+    svc = data["services"]["unlist"]
+    assert "build" not in svc, "TrueNAS custom apps cannot build images"
+    assert "container_name" not in svc
+    assert svc["image"] == "ghcr.io/sirdich/unlist:0.1.0"  # pinned tag, pullable registry image
+    assert svc["volumes"] == ["/mnt/tank/apps/unlist:/data"]
+    assert svc["environment"] == ["UNLIST_DATA_DIR=/data", "TZ=America/Los_Angeles", "PUID=568", "PGID=568"]
+    assert svc["ports"] == ["8787:8787"]
+    assert svc["restart"] == "unless-stopped"
+    assert "Install via YAML" in text
+
+
+def test_github_workflow_publishes_multi_arch_image_to_ghcr():
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "docker-publish.yml").read_text())
+    # PyYAML parses the bare key `on` as boolean True
+    triggers = wf.get("on") or wf.get(True)
+    assert "push" in triggers and "pull_request" in triggers
+    assert wf["permissions"]["packages"] == "write"
+    jobs = wf["jobs"]
+    assert jobs["build"]["needs"] == "test"
+    steps = {s.get("name") or s.get("uses"): s for s in jobs["build"]["steps"]}
+    build = [s for s in jobs["build"]["steps"] if s.get("uses", "").startswith("docker/build-push-action")][0]
+    assert "linux/amd64,linux/arm64" in build["with"]["platforms"]
+    assert "ghcr.io" in str(jobs["build"]["steps"])

@@ -1,0 +1,422 @@
+# unlist
+
+**A self-hosted Incogni.** A small web app that runs on your own machine and
+chases data brokers to delete your personal information — it keeps the broker
+registry, drafts the legal removal requests, sends them from your mailbox,
+tracks every deadline, reads the replies, and tells you what needs you.
+
+Incogni, DeleteMe and Optery charge $100+/year to do this. unlist is free,
+open source, single-user, and keeps your profile and mailbox credentials in a
+local SQLite file — nothing is sent anywhere except the emails you explicitly
+queue to brokers.
+
+![unlist dashboard](docs/dashboard.png)
+
+---
+
+## What it does
+
+- **Broker registry, bundled** — ~800 data brokers and people-search sites:
+  - 600+ from the official **California Privacy Protection Agency** registry
+    export (contact email, consumer-rights page, exemption flags, and how many
+    deletion requests each broker received and complied with), including 35
+    brokers that share one inbox collapsed into a single request;
+  - 35 US people-search / background-check sites with curated, verified
+    opt-out links from **BADBOOL**;
+  - ~200 EU/UK/international brokers with privacy emails and coverage regions.
+  - One click pulls the latest CPPA registry CSV and updates contacts + stats.
+- **Profile → legal request** — fills your name, aliases, DOB, emails, phones
+  and address into a ready-to-send request that cites the right law for where
+  you live:
+  | Regime | Law cited | Response deadline |
+  |---|---|---|
+  | California | CCPA/CPRA (Cal. Civ. Code § 1798.105, § 1798.120, § 1798.121) | 45 days (+45) |
+  | Other US states | Your state's consumer privacy law (delete, opt out, appeal) | 45 days (+45) |
+  | EU/EEA | GDPR Art. 17 erasure, Art. 21 objection, Art. 12(3) | 1 month (+2) |
+  | United Kingdom | UK GDPR + DPA 2018 | 1 month (+2) |
+  | Elsewhere | Generic deletion & opt-out request | 30 days |
+- **Email queue with a brake** — requests sit in an outbox; a background
+  worker sends one email at a time with a configurable delay. **Test mode is
+  on by default** (nothing sends), and an optional *test recipient* redirects
+  every email to you without advancing any case.
+- **Manual to-do for form-only sites** — people-search sites that only accept
+  a web form go to a to-do list: open the opt-out page, copy your details,
+  mark submitted, and the 45-day clock starts.
+- **Sending you can see** — a Sending status card (last success, last attempt,
+  sent today / daily limit, last error), a red banner when sends fail,
+  auto-pause after 5 consecutive failures, a daily send cap, retry-all-failed,
+  and a one-click SMTP diagnosis that shows the mail server's exact reply.
+- **Deadline tracking** — every sent request gets a legal deadline; overdue
+  cases and replies that need action surface on the dashboard.
+- **Replies** — optional IMAP polling (or paste a reply into a case) matches
+  replies to cases by `In-Reply-To` header, broker address, or subject, and
+  classifies them: *removed*, *needs your action* (verification/ID), *refused /
+  exemption*, *acknowledged*, *unclear*. A confirmed "removed" sets the case
+  done; "verify" flips it to action-needed; everything else is shown for you
+  to decide.
+- **Follow-ups** — one click drafts a follow-up citing the missed deadline
+  (emailed for email brokers, copyable text for form brokers).
+- **Editable templates** — every request and the follow-up are Jinja
+  templates you can edit in the UI, preview against a real broker, and reset.
+- **Printable letter** — a print-formatted letter per case with the broker's
+  postal address from the registry.
+
+## What it deliberately does *not* do
+
+- **No browser automation / no captcha solving.** Most people-search sites put
+  their opt-out behind a profile search, a captcha, or email/SMS confirmation.
+  unlist links you to the page and tracks it; you click through. That keeps it
+  reliable and boring, and avoids pretending to be you on third-party sites.
+- **It does not guarantee removal.** Brokers can ignore requests, claim
+  exemptions (FCRA, GLBA, HIPAA), or ask for ID. unlist shows the exemption a
+  broker claims and the deadline; escalating to a regulator is still manual.
+- **It is not legal advice.** The letters are templates citing the statutes;
+  check them if your situation is unusual.
+- **No multi-user accounts, no hosted sync.** One person, one copy.
+
+---
+
+## Quick start
+
+Requires Python 3.11+ and [uv](https://astral.sh/uv) (or plain pip).
+
+```bash
+cd ~/projects/unlist
+uv venv && uv pip install -e .
+.venv/bin/unlist serve            # http://127.0.0.1:8787
+# or: .venv/bin/python -m unlist serve --port 8787
+```
+
+Open <http://127.0.0.1:8787>. Data lives in `~/.local/share/unlist/unlist.db`
+(mode 600), or wherever `UNLIST_DATA_DIR` / `UNLIST_DB` point.
+
+Then:
+
+1. **Profile** — name, aliases, email(s), phone, address, country/state. The
+   legal regime is auto-detected from location (override it if needed).
+2. **Settings → SMTP** — your sender mailbox. Gmail needs an *App Password*
+   (2FA → Security → App passwords); Fastmail, Proton Bridge, Mailcow and any
+   SMTP server work the same. Use STARTTLS/587 or SSL/465. Click
+   **Send test email** — it goes to the *test recipient* if set, else to your
+   own sender address.
+3. **Turn it on safely** — leave *Test mode* on, set *Test recipient* to your
+   own address, turn *Test mode* off: the sender will now email one broker at
+   a time, redirected to you, and cases won't advance. Check a few in your
+   inbox, then clear the test recipient.
+4. **Brokers** — filter (e.g. *My region*, *Email-ready*, *Not started*), tick
+   some or **Select all N matching**, then **Queue**. Email-ready brokers get
+   a drafted request in the outbox; form-only sites land in the manual to-do.
+5. **Outbox** — watch pending/failed drafts, pause sending, cancel drafts.
+6. **Inbox** (optional) — add IMAP credentials in Settings and click
+   **Check inbox now**; or paste a reply into a case's drawer.
+7. **Cases** — deadlines, replies, follow-ups, notes, printable letters.
+
+### Docker (any Docker host)
+
+```bash
+docker compose up -d --build        # http://127.0.0.1:8787, data in the unlist-data volume
+# or without compose:
+docker build -t unlist:0.1.0 .
+docker run -d --name unlist -p 127.0.0.1:8787:8787 -v unlist-data:/data unlist:0.1.0
+```
+
+- The container starts as root only long enough to `chown /data` to **PUID:PGID**
+  (default `1000:1000`) and then drops privileges with `setpriv`; your profile
+  and mailbox credentials live in `unlist.db` inside that volume (mode 600).
+  If you start the container with a non-root `user:`, the entrypoint skips the
+  chown and expects `/data` to be writable already.
+- Environment: `TZ` (IANA name), `PUID`, `PGID`, `UNLIST_PORT`,
+  `UNLIST_DISABLE_WORKER=1`. The published port stays on loopback by default —
+  the UI has no login.
+- `HEALTHCHECK` polls `/healthz` every 30 s; `docker logs unlist` shows startup
+  and errors. `STOPSIGNAL SIGTERM` gives the sender thread a clean stop.
+- Image builds are multi-arch friendly (pure Python): `docker buildx build
+  --platform linux/amd64,linux/arm64 -t … --push .`, or `make push
+  REGISTRY_IMAGE=ghcr.io/<you>/unlist`; `make build` / `make run` for local use.
+
+### TrueNAS SCALE (24.10 “Electric Eel” or newer)
+
+TrueNAS 24.10+ runs apps as Docker containers, so unlist installs as a
+**custom app from YAML**. (24.04 “Dragonfish” and older run Kubernetes apps —
+this compose file does not apply there.)
+
+**1. Create a dataset for the database.** For example pool `tank`, dataset
+`apps/unlist` → mount path `/mnt/tank/apps/unlist`. An “Apps”-type dataset is
+owned by the built-in `apps` account (UID/GID **568**). The container’s
+entrypoint chowns `/data` to `PUID:PGID` on every start (568:568 in the
+template), so you don’t need to touch ACLs. Alternative: `chown -R 568:568` the
+dataset yourself and add `user: "568:568"` to the YAML so the container never
+starts as root.
+
+**2. Get the image somewhere TrueNAS can pull it** — custom apps cannot `build:`:
+
+| Route | How |
+|---|---|
+| **Registry (recommended)** | From any machine with Docker: `docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/sirdich/unlist:0.1.0 --push .` (or `make push`). Or push the repo to GitHub and tag `v0.1.0` — the included workflow `.github/workflows/docker-publish.yml` runs the tests and publishes a multi-arch image to `ghcr.io/<owner>/unlist` (this repo: `ghcr.io/sirdich/unlist`). Make the GHCR package public, or add registry credentials in TrueNAS under **Apps → Settings → Registries** for a private one. |
+| **Build on the NAS over SSH** | Copy/clone the repo onto the NAS and run `sudo docker build -t unlist:0.1.0 .` (the Docker CLI is present on 24.10+ once Apps are enabled). Then use `image: unlist:0.1.0` in the YAML. |
+| **Load a tarball** | `docker save unlist:0.1.0 \| gzip > unlist-0.1.0.tar.gz`, `scp` it to the NAS, `sudo docker load -i unlist-0.1.0.tar.gz`, then use `image: unlist:0.1.0`. |
+
+Only `linux/amd64` matters for x86-64 NAS boxes; include `linux/arm64` if you
+also run it on ARM.
+
+**3. Install the app.** **Apps → Discover → ⋮ → Install via YAML**, Application
+Name `unlist`, and paste [`deploy/truenas-compose.yaml`](deploy/truenas-compose.yaml)
+after setting your image, dataset path, timezone and PUID/PGID:
+
+```yaml
+services:
+  unlist:
+    image: ghcr.io/sirdich/unlist:0.1.0
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    volumes:
+      - /mnt/tank/apps/unlist:/data
+    environment:
+      - UNLIST_DATA_DIR=/data
+      - TZ=America/Los_Angeles
+      - PUID=568
+      - PGID=568
+```
+
+**4. Open `http://<truenas-ip>:8787`** from your LAN and finish setup: Profile →
+Settings → SMTP + **Diagnose SMTP** → test recipient → turn test mode off.
+
+**Security:** the UI has no authentication and stores your profile plus your
+mailbox app password. Keep the port on your LAN (no port-forward), or put an
+authenticating reverse proxy in front (Caddy/nginx basic auth, Authelia, or a
+TrueNAS app such as Nginx Proxy Manager). For remote access prefer
+Tailscale/WireGuard over exposing 8787.
+
+**Updating:** pull/build the new tag, then edit the app YAML in TrueNAS
+(Apps → Installed → unlist) and redeploy; `/data` is untouched.
+
+**Backups:** `/mnt/tank/apps/unlist/unlist.db` is the whole app state — add the
+dataset to a TrueNAS Periodic Snapshot Task, or copy the file while stopped
+(`sqlite3 unlist.db ".backup bk.db"` also works while running).
+
+**Troubleshooting on TrueNAS**
+
+| Symptom | Cause / fix |
+|---|---|
+| `unable to open database file` | `/data` is not writable: the chown to PUID failed. Make the dataset an Apps/Generic dataset owned by 568:568, or set PUID/PGID to its owner; if you added `user:`, pre-chown the dataset instead. |
+| App stuck deploying / image pull error | Image not reachable: private GHCR package (add registry credentials), wrong tag, or a locally built image with a different tag (`sudo docker images` shows what is present). |
+| Port already in use | Change the host side: `- "8087:8787"`. |
+| App reported unhealthy | `sudo docker logs <container>` — the healthcheck hits `/healthz` in the container; common causes are a DB path/permission problem. |
+| Sending does nothing | Expected until SMTP is configured in the app: the dashboard banner and **Sending status** card say why (test mode, paused, auto-paused after failures, daily limit). |
+
+### systemd (user unit)
+
+```bash
+cp deploy/unlist.service ~/.config/systemd/user/unlist.service
+# edit WorkingDirectory/ExecStart if you didn't clone to ~/projects/unlist
+systemctl --user daemon-reload && systemctl --user enable --now unlist
+```
+
+### CLI
+
+```bash
+unlist serve [--host 127.0.0.1] [--port 8787]   # web UI + sender (default command)
+unlist refresh           # download the latest CPPA registry and merge it
+unlist import-seed       # re-import bundled seed (idempotent)
+unlist stats             # print case counts
+```
+
+Environment variables: `UNLIST_DATA_DIR`, `UNLIST_DB`, `UNLIST_HOST`,
+`UNLIST_PORT`, `UNLIST_DISABLE_WORKER=1` (UI only, no sender thread).
+
+---
+
+## How delivery works (and stays safe)
+
+- Queueing a broker with an email address creates a **case** (`queued`) and an
+  **outbox** draft rendered from the template for your regime.
+- A single background worker sends the oldest queued draft, waits
+  `send_interval` seconds (default 4), and repeats. A draft is only marked
+  sent after the SMTP server accepts it; the `Message-ID` is stored.
+- On a real send the case gets `sent_at = today` and
+  `due_at = today + regime deadline`. SMTP failures stay in the outbox as
+  `failed` with the error and can be **retried**.
+- While **Test mode** is on, nothing sends — drafts simply wait. With a **test
+  recipient** set, mail goes there with a `[TEST → broker@…]` subject prefix,
+  is logged as `test`, and the case does **not** advance.
+- Cancelling a never-sent draft deletes the case, returning the broker to
+  *not started*. Marking a case removed/rejected/skipped cancels pending
+  drafts for it.
+- Sending pauses instantly via **Pause sending** (also respected by the
+  worker thread).
+
+## Is it actually sending?
+
+The app answers that question on every screen, not just in a log:
+
+- **Dashboard → Sending status** card: mode (Live / Test / Paused / Auto-paused /
+  Failing), **last successful send**, last attempt and its result, queue counts
+  (queued · sent · failed), **sent today / daily limit**, and the **last
+  error** with the address it happened on. It refreshes every 4 s while live.
+- **Red banner** at the top whenever the latest attempt failed ("Emails are NOT
+  sending: the last N attempts failed … <server error>") or sending was
+  auto-paused. The **Outbox** page shows the same summary, per-message errors,
+  and a **↻ Retry all failed (N)** button.
+- **Daily send limit** (default **75** emails per UTC day, editable, 0 =
+  unlimited): protects a personal Gmail account (free accounts allow roughly
+  500 recipients/day) and pauses the queue automatically until the next day.
+- **Auto-pause after N failures in a row** (default **5**): the worker stops
+  instead of burning through hundreds of drafts when SMTP is misconfigured.
+  Fix the cause, then **Resume** (clears the auto-pause) and **Retry all
+  failed**.
+- **Settings → Diagnose SMTP**: runs connect → EHLO → STARTTLS → AUTH and shows
+  the server's exact reply. This is the fastest way to tell a wrong password
+  from a blocked port.
+- **Re-render on change**: saving your profile or a template re-renders every
+  *queued* (unsent) draft — the toast tells you how many — so nothing waiting
+  in the outbox still carries an old address or the wrong law. Sent messages
+  are never rewritten.
+
+![SMTP diagnosis](docs/smtp-diagnosis.png)
+
+### Troubleshooting: Gmail says "Application-specific password required" (534 5.7.9)
+
+Gmail rejects your normal account password for SMTP, and `smtplib` surfaces
+that as a bare *"Connection unexpectedly closed"*. unlist now turns it into an
+actionable error and the **Diagnose SMTP** button shows the server's reply:
+
+```
+✗ FAILED  Login — AUTH PLAIN → 534: 5.7.9 Application-specific password required.
+```
+
+Fix:
+
+1. Google Account → **Security** → turn on **2-Step Verification** (required
+   for app passwords).
+2. Google Account → **Security** → **2-Step Verification** → **App passwords**
+   → create one (16 letters, shown as four groups).
+3. Paste it into **Settings → SMTP → Password / app password**, **Save
+   settings**, then click **Diagnose SMTP** — it should end with
+   `✓ ok Login — AUTH PLAIN accepted`.
+4. Back on the Outbox: **↻ Retry all failed (N)**, then **Resume sending**.
+5. Send one real email first (*Settings → test recipient* = your own address)
+   before unleashing the whole queue.
+
+Other common causes: `SSL/TLS` chosen on port 587 (should be STARTTLS) or
+`STARTTLS` on port 465 (should be SSL/TLS); provider requires an app password
+even without Gmail; egress port 587 blocked on the network (then try 465).
+
+## Reply handling
+
+- **IMAP polling** fetches mail read-only (`BODY.PEEK`), tracks the last UID
+  per mailbox, and ignores already-processed UIDs and duplicate `Message-ID`s.
+  Matches are by `In-Reply-To`/`References` → broker address → subject.
+- **Without IMAP**, paste a reply (or a forwarded confirmation) into the case
+  drawer — same classifier, same status updates.
+- **Classifier** is keyword heuristics, most-specific first: *removed* →
+  *action needed* → *rejected/exemption* → *acknowledged* → *unknown*.
+  - `removed` → case `removed` (terminal; later "verify" mail won't reopen it)
+  - `action_needed` → case `action_needed`, follow-up reminder in 3 days
+  - `rejected` / `acknowledged` / `unknown` → case `replied` for your review
+  - Unmatched mail appears in **Inbox** with no case attached.
+- Treat the classification as a first pass; the reply text and a status
+  selector are right there.
+
+## Brokers and data sources
+
+| Source | What it gives | Licence |
+|---|---|---|
+| [CPPA Data Broker Registry](https://cppa.ca.gov/data_broker_registry/) CSV | Name, contact email, consumer-rights URL, postal address, FCRA/GLBA/IIPA/CMIA/HIPAA flags, deletion request counts & median response days | public record |
+| [BADBOOL](https://github.com/yaelwrites/Big-Ass-Data-Broker-Opt-Out-List) (Yael Grauer, Dec 2026 update) | People-search opt-out URLs, priority, phone/ID/paid flags, notes | see repo terms |
+| [f-ck_data_brokers](https://github.com/gary23w/f-ck_data_brokers) (`more_brokers.json`) | EU/UK/international brokers with privacy email + coverage | MIT |
+
+Details in [`unlist/data/seed/ATTRIBUTION.md`](unlist/data/seed/ATTRIBUTION.md).
+`scripts/build_seed.py` regenerates the seed files from source material;
+`unlist refresh` re-downloads the live registry and updates contacts and
+statistics in place (it does not delete brokers you already have cases for).
+
+Region filtering uses each broker's `coverage` (`us`, `eu`, `uk`,
+`global`, or country/state names). A broker appears for your regime when its
+coverage includes your region family; US people-search and registry entries
+are tagged `us`, so a UK user does not get 600 US email requests.
+
+## Data, privacy and backup
+
+- Everything is in one SQLite file (`~/.local/share/unlist/unlist.db`, mode
+  600, WAL journal). It holds your profile, SMTP/IMAP passwords in plain text,
+  cases, messages and the registry.
+- You can back it up by copying the file while the app is stopped
+  (`sqlite3 unlist.db ".backup backup.db"` works while running).
+- Nothing phones home: no telemetry, no update checks, no external assets in
+  the UI. The only outbound connections are URLs you trigger — the CPPA
+  registry download, SMTP sends, and IMAP fetches.
+- The UI has no authentication. Keep it on `127.0.0.1` or behind an
+  authenticating reverse proxy / VPN.
+
+## Tests
+
+```bash
+uv pip install -e '.[dev]'
+.venv/bin/python -m pytest        # 72 tests
+```
+
+The suite (72 tests) covers seed import and merging, region filtering,
+profile/regime suggestion, queueing (email + manual), dry-run/test-recipient/
+failure paths, real SMTP delivery through an in-process `aiosmtpd` server, the
+worker thread, follow-ups, deadline/overdue calculation, status changes,
+template rendering and reset, the printable letter, reply classification, IMAP
+polling against a fake IMAP server, secret handling, sending-health reporting,
+the daily cap, auto-pause after repeated failures + retry-all, actionable
+Gmail 534 errors, the SMTP probe, draft re-rendering on profile/template
+changes, and the container packaging (entrypoint PUID/PGID behaviour, Dockerfile
+contract, compose + TrueNAS YAML shape, GitHub Actions workflow).
+
+**Verified in a browser** (Chrome, desktop + narrow viewport): dashboard,
+broker filters/search/bulk-select/queueing, case drawer (follow-up, preview,
+paste-reply, status updates, manual opt-out submit, manual follow-up), outbox,
+inbox, templates editor/preview, profile and settings save, live CPPA refresh,
+sending-status card, failure/auto-pause banner, and the SMTP diagnosis panel
+against smtp.gmail.com.
+
+## Project layout
+
+```
+unlist/
+  unlist/
+    __main__.py       CLI: serve, refresh, import-seed, stats
+    web.py            Flask app factory + JSON API
+    db.py             SQLite schema, settings/events helpers
+    brokers.py        seed import, CPPA CSV parser/refresh, search
+    cases.py          queueing, statuses, deadlines, follow-ups, dashboard
+    letters.py        request/follow-up templates + Jinja rendering
+    mailer.py         SMTP delivery, outbox worker thread
+    inbox.py          IMAP polling, reply matching + classification
+    statutes.py       legal regimes, deadlines, coverage matching
+    templates/        index.html (SPA shell), letter.html (print letter)
+    static/           app.js, style.css
+    data/seed/        bundled registry + ATTRIBUTION.md
+  scripts/build_seed.py
+  docker/entrypoint.sh        PUID/PGID chown, then drops privileges
+  deploy/truenas-compose.yaml TrueNAS SCALE 24.10+ "Install via YAML" template
+  deploy/unlist.service
+  .github/workflows/docker-publish.yml   tests → multi-arch image → GHCR
+  tests/              72 pytest tests (incl. entrypoint + packaging checks)
+  Dockerfile, docker-compose.yml, .dockerignore, Makefile, pyproject.toml
+```
+
+## Alternatives worth knowing
+
+- **Free and official (California residents):** the CPPA
+  [DROP portal](https://consumer.drop.privacy.ca.gov) sends one deletion and
+  opt-out request to 500+ registered brokers. If you live in California, do
+  that first; unlist is for the people-search forms, non-registry brokers,
+  follow-ups and tracking that DROP doesn't cover.
+- **Also free, open source:** [Doaky/optout](https://github.com/Doaky/optout)
+  (self-hosted, Gmail-centric, reads replies, AGPL),
+  [gary23w/f-ck_data_brokers](https://github.com/gary23w/f-ck_data_brokers)
+  (registry-driven letters in many languages),
+  [digisamroc/eraser](https://github.com/digisamroc/eraser) (Go, browser form
+  filling).
+- **Commercial:** Incogni, DeleteMe, Optery, Kanary — recurring removal across
+  hundreds of sites for a yearly fee.
+
+## Licence
+
+MIT (see `LICENSE`). Bundled broker data keeps its own attribution — see
+`unlist/data/seed/ATTRIBUTION.md`.

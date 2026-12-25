@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Removal request letter — {{ broker.name }}</title>
+<style>
+  body { font-family: Georgia, "Times New Roman", serif; color: #111; background: #fff; margin: 0; }
+  .page { max-width: 720px; margin: 32px auto; padding: 0 24px 64px; line-height: 1.55; font-size: 15px; }
+  .sender { text-align: right; margin-bottom: 28px; white-space: pre-line; }
+  .date { margin-bottom: 24px; }
+  .recipient { margin-bottom: 28px; white-space: pre-line; }
+  pre.body { font-family: inherit; white-space: pre-wrap; word-wrap: break-word; margin: 0; }
+  .toolbar { max-width: 720px; margin: 16px auto 0; padding: 0 24px; }
+  .toolbar button, .toolbar a { font-family: system-ui, sans-serif; font-size: 14px; padding: 8px 14px; border-radius: 8px; border: 1px solid #999; background: #f3f3f3; color: #111; text-decoration: none; cursor: pointer; margin-right: 8px; }
+  @media print { .toolbar { display: none; } .page { margin: 0 auto; } }
+</style>
+</head>
+<body>
+<div class="toolbar">
+  <button onclick="window.print()">Print letter</button>
+  <a href="/#/cases">Back to unlist</a>
+</div>
+<div class="page">
+  <div class="sender">{{ profile.full_name or '[your name]' }}
+{% if profile.address %}{{ profile.address }}
+{% endif %}{% if profile.city %}{{ profile.city }}, {{ profile.region }} {{ profile.postal }}
+{% endif %}{{ profile.country }}
+{{ profile.email }}</div>
+
+  <div class="date">{{ date }}</div>
+
+  <div class="recipient">{{ broker.name }}{% if broker.address %}
+{{ broker.address }}{% endif %}{% if broker.city %}
+{{ broker.city }}, {{ broker.region }} {{ broker.postal }}{% endif %}{% if broker.country %}
+{{ broker.country }}{% endif %}</div>
+
+  <pre class="body">{{ body }}</pre>
+</div>
+</body>
+</html>

@@ -1,0 +1,20 @@
+[Unit]
+Description=unlist — self-hosted data broker removal desk
+Documentation=https://github.com/yourname/unlist
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Adjust WorkingDirectory to where you cloned the repo, and User to your account.
+WorkingDirectory=%h/projects/unlist
+ExecStart=%h/projects/unlist/.venv/bin/python -m unlist serve --host 127.0.0.1 --port 8787
+Restart=on-failure
+RestartSec=5
+# The database (profile, SMTP credentials) lives in ~/.local/share/unlist
+Environment=UNLIST_DATA_DIR=%h/.local/share/unlist
+StateDirectory=unlist
+UMask=0077
+
+[Install]
+WantedBy=default.target
