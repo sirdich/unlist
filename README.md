@@ -202,11 +202,24 @@ normal Dockge stack:
    | `UNLIST_TAG` | `0.1.0` | image tag (`0.1.0`, `0.1`, `latest`, `main`) |
 
 4. **Deploy.** The stack pulls `ghcr.io/sirdich/unlist:${UNLIST_TAG:-0.1.0}`.
-   That GHCR package is **private** unless you changed it, so pick one:
+   That GHCR package is **private** unless you changed it, so pick one. Note
+   that making the *repository* public does not change the package —
+   visibility is a package-level setting. A `401 UNAUTHORIZED — authentication
+   required` from `https://ghcr.io/token?service=ghcr.io&scope=repository:sirdich/unlist:pull`,
+   or `unauthorized` in Dockge, means the package is still private.
 
-   - **Make the package public (simplest):** GitHub → your avatar → **Packages**
-     → `unlist` → **Package settings** → **Change visibility → Public**. Dockge
-     then pulls without credentials.
+   - **Make the package public (simplest):** while logged in as `sirdich`, open
+     **Your packages** (`https://github.com/sirdich?tab=packages`) → `unlist`
+     → **Package settings** → **Danger Zone → Change visibility → Public**
+     (direct link while logged in:
+     `https://github.com/users/sirdich/packages/container/package/unlist/settings`).
+     Dockge then pulls without credentials. Verify from any machine:
+
+     ```bash
+     curl -s -o /dev/null -w "%{http_code}\n" \
+       "https://ghcr.io/token?service=ghcr.io&scope=repository:sirdich/unlist:pull"
+     # 200 = public, 401 = still private
+     ```
    - **Pull once with a token; Dockge then uses the local image:** create a
      GitHub PAT with `read:packages` and, on the NAS over SSH, run
      `echo <TOKEN> | sudo docker login ghcr.io -u sirdich --password-stdin && sudo docker pull ghcr.io/sirdich/unlist:0.1.0`.
