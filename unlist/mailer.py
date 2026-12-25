@@ -43,6 +43,7 @@ DEFAULT_SETTINGS = {
     "ai_api_key": "",
     "ai_base_url": "https://ollama.com",
     "ai_model": "gpt-oss:120b",
+    "verify_delay_days": 7,
 }
 
 SECRET_KEYS = ("smtp_password", "imap_password", "ai_api_key")
@@ -82,7 +83,8 @@ def save_settings(conn, data: dict) -> dict:
             continue
         if key in SECRET_KEYS and (value in ("", None)):
             continue  # blank means "keep existing"
-        if key in ("smtp_port", "imap_port", "send_interval", "daily_limit", "max_consecutive_failures"):
+        if key in ("smtp_port", "imap_port", "send_interval", "daily_limit", "max_consecutive_failures",
+                   "verify_delay_days"):
             try:
                 value = int(value)
             except (TypeError, ValueError):
@@ -109,6 +111,8 @@ def save_settings(conn, data: dict) -> dict:
             value = max(0, min(int(value), 100000))
         if key == "max_consecutive_failures":
             value = max(1, min(int(value), 100))
+        if key == "verify_delay_days":
+            value = max(0, min(int(value), 60))
         db.set_setting(conn, key, value)
     return public_settings(conn)
 
@@ -451,6 +455,10 @@ class Worker(threading.Thread):
                     interval = 10.0
                 else:
                     interval = 1.5
+                    # idle moment: run one due removal-verification check, if any
+                    from . import verify
+                    if verify.process_due_one(self.db_file) == "checked":
+                        interval = 8.0
             except Exception:
                 traceback.print_exc()
                 interval = 5.0

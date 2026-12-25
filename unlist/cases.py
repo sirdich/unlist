@@ -445,6 +445,11 @@ def rerender_queued(conn: sqlite3.Connection) -> int:
     return changed
 
 
+def _verification_summary(conn: sqlite3.Connection) -> dict:
+    from . import verify as verify_mod  # local import: verify imports cases lazily
+    return verify_mod.summary(conn)
+
+
 # --------------------------------------------------------------------------
 # Dashboard
 # --------------------------------------------------------------------------
@@ -530,6 +535,7 @@ def dashboard(conn: sqlite3.Connection) -> dict:
         "overdue": len(overdue_ids),
         "outbox": outbox,
         "sending": sending_health(conn),
+        "verification": _verification_summary(conn),
         "replies": replies,
         "attention": attention,
         "todo": todo_items,

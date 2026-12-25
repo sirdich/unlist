@@ -251,6 +251,15 @@ function renderDashboard(view) {
   const attention = d.attention || [];
   const hasRegime = !!(p.regime && p.regime !== '');
   const coveredTodo = d.todo_covered || [];
+  const ver = d.verification || {};
+  const verBits = [];
+  if (ver.removed_cases) {
+    verBits.push(`${ver.absent || 0} verified not listed`);
+    if (ver.pending || 0) verBits.push(`${ver.pending} check${ver.pending === 1 ? '' : 's'} pending`);
+    if (ver.still_listed || 0) verBits.push(`${ver.still_listed} still listed`);
+    if (ver.blocked || 0) verBits.push(`${ver.blocked} check${ver.blocked === 1 ? '' : 's'} blocked`);
+  }
+  const verNote = verBits.length ? ' · ' + verBits.join(' · ') : '';
 
   let html = `
   <div class="page-head">
@@ -295,7 +304,7 @@ function renderDashboard(view) {
   <div class="grid cols-4 mt12">
     <div class="card stat blue"><div class="label">Awaiting reply</div><div class="value">${d.counts.sent + d.counts.replied}</div><div class="note">${d.overdue} overdue · ${d.outbox.queued} queued to send</div></div>
     <div class="card stat ${attention.length ? 'amber' : ''}"><div class="label">Needs your attention</div><div class="value">${attention.length}</div><div class="note">${d.replies} replies received · ${d.outbox.failed} failed sends</div></div>
-    <div class="card stat green"><div class="label">Confirmed removed</div><div class="value">${d.counts.removed}</div><div class="note">${d.counts.rejected} refused · ${d.counts.skipped} skipped</div></div>
+    <div class="card stat green"><div class="label">Confirmed removed</div><div class="value">${d.counts.removed}</div><div class="note">${d.counts.rejected} refused · ${d.counts.skipped} skipped${verNote}</div></div>
     <div class="card stat"><div class="label">Drafts &amp; to-dos</div><div class="value">${d.counts.queued + d.counts.new}</div><div class="note">${d.counts.queued} queued emails · ${d.counts.new} manual opt-outs</div></div>
   </div>`;
 
@@ -677,6 +686,38 @@ function renderDrawer() {
       </div>
     </div>` : '';
 
+  const v = c.verification;
+  const vLabels = { pending: 'Check scheduled', confirmed: 'Confirmed in writing', absent: 'Not found in search', still_listed: 'Still listed — action needed', blocked: 'Auto-check blocked', manual_needed: 'No automated lookup', inconclusive: 'Inconclusive' };
+  const vChips = { pending: 'chip-warn', confirmed: 'chip-ok', absent: 'chip-ok', still_listed: 'chip-rejected', blocked: 'chip-warn', manual_needed: 'chip-warn', inconclusive: 'chip-warn' };
+  let verifyBlock = '';
+  if (c.status === 'removed' || v) {
+    let inner;
+    if (!v) {
+      inner = `<p class="hint">No removal check recorded yet.</p>`;
+    } else {
+      const methodLabel = v.method === 'manual' ? 'manual check' : v.method === 'broker_confirmation' ? 'broker confirmation' : 'automated check';
+      inner = `<div class="row">
+          <span class="chip ${vChips[v.status] || ''}">${esc(vLabels[v.status] || v.status)}</span>
+          <span class="pill-note">${esc(methodLabel)}</span>
+          ${v.status === 'pending' && v.due_at ? `<span class="pill-note">due ${fmtDate(v.due_at)}</span>` : ''}
+          ${v.checked_at ? `<span class="muted small">${fmtDateTime(v.checked_at)}</span>` : ''}
+        </div>
+        ${v.note ? `<p class="hint mt8">${esc(v.note)}</p>` : ''}
+        ${v.url ? `<div class="msg-links"><a class="btn sm link-out" href="${esc(v.url)}" target="_blank" rel="noopener noreferrer" title="${esc(v.url)}">↗ Open search page</a></div>` : ''}`;
+    }
+    const checkBtns = c.status === 'removed' ? `
+        <div class="row mt8">
+          <button class="btn sm primary" data-action="verify-case" data-id="${c.id}" data-mode="auto">${v && v.status !== 'pending' ? '↻ Run check now' : 'Check now'}</button>
+          <button class="btn sm green" data-action="verify-case" data-id="${c.id}" data-mode="absent">I checked — not listed</button>
+          <button class="btn sm red" data-action="verify-case" data-id="${c.id}" data-mode="still_listed">Still listed</button>
+        </div>` : '';
+    verifyBlock = `<div class="section" id="verify-section">
+        <h3>Removal verification</h3>
+        <p class="hint">When a broker confirms removal, unlist schedules a re-check of its public search for your name. People-search sites usually block automated checks (Cloudflare), so you can also open the search page and record what you see.</p>
+        ${inner}${checkBtns}
+      </div>`;
+  }
+
   const messages = (c.messages || []).map((m) => {
     const cls = m.direction === 'in' ? 'in' : (m.kind === 'note' ? 'note' : 'out');
     let head = '';
@@ -743,6 +784,7 @@ function renderDrawer() {
         </div>
 
         ${coverBlock}
+        ${verifyBlock}
 
         <div class="section">
           <h3>Actions</h3>
@@ -1180,6 +1222,9 @@ function renderSettingsPage(view) {
           <label class="field">Auto-pause after N failures in a row <span class="tip">If sending keeps failing, the worker stops instead of burning through the queue. A banner explains why; resume after fixing SMTP.</span>
             <input name="max_consecutive_failures" class="input" type="number" min="1" max="100" value="${esc(s.max_consecutive_failures ?? 5)}">
           </label>
+          <label class="field">Verify removals after (days) <span class="tip">When a broker confirms removal, schedule a re-check of its public search for your name after this many days (0 = same day). People-search sites usually block automated checks; you can always run or record one manually in the case drawer.</span>
+            <input name="verify_delay_days" class="input" type="number" min="0" max="60" value="${esc(s.verify_delay_days ?? 7)}">
+          </label>
         </div>
       </div>
     </div>
@@ -1495,6 +1540,29 @@ document.addEventListener('click', async (e) => {
           try {
             const res = await api('/api/settings/test-email', { method: 'POST' });
             toast(`Test email sent to ${res.to} — check that mailbox`, 'ok');
+          } catch (err) { toast(err.message, 'err'); }
+        });
+        break;
+      }
+      case 'verify-case': {
+        const mode = el.dataset.mode || 'auto';
+        await withBusy(el, async () => {
+          try {
+            const res = await api(`/api/cases/${id}/verify`, { method: 'POST', body: { mode } });
+            const st = (res.verification || {}).status;
+            const msgs = {
+              absent: 'Recorded: not found in the search — looks removed',
+              still_listed: 'Recorded: still listed — case reopened for a follow-up',
+              blocked: 'Automated check was blocked — open the search page and record what you see',
+              manual_needed: 'No automated lookup for this broker — check it manually',
+              inconclusive: 'Check was inconclusive — open the search page and record what you see',
+              confirmed: 'Confirmed in writing',
+              pending: 'Check scheduled',
+            };
+            toast(msgs[st] || 'Verification recorded', st === 'still_listed' ? 'warn' : 'ok');
+            if (res.dashboard) { S.state.dashboard = res.dashboard; await refreshState(); }
+            await openCaseDrawer(Number(id), true);
+            await rerenderList();
           } catch (err) { toast(err.message, 'err'); }
         });
         break;

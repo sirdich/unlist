@@ -257,6 +257,8 @@ def _apply_classification(conn, case: dict, classification: str) -> str:
             "UPDATE cases SET status='removed', next_followup_at='', updated_at=? WHERE id=?",
             (db.now_iso(), case["id"]))
         _event(conn, "reply_removed", f"{case['broker_name']} confirmed removal", case["id"], case["broker_id"])
+        from . import verify
+        verify.schedule_after_removal(conn, case["id"])
         return "removed"
     if classification == "action_needed":
         conn.execute(

@@ -8,7 +8,7 @@ from datetime import date
 
 from flask import Flask, g, jsonify, render_template, request
 
-from . import __version__, ai, brokers, cases, config, db, inbox, letters, mailer, statutes
+from . import __version__, ai, brokers, cases, config, db, inbox, letters, mailer, statutes, verify
 
 TEMPLATE_LABELS = {
     "request_ccpa": "Request — California (CCPA/CPRA)",
@@ -31,6 +31,7 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
         letters.ensure_templates(conn)
         mailer.ensure_defaults(conn)
         brokers.ensure_seeded(conn)
+        verify.ensure_scheduled(conn)
         conn.commit()
     finally:
         conn.close()
@@ -231,6 +232,7 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
         preview = letters.render(c, letters.request_key(profile.get("regime", "generic")), broker, profile)
         case["preview"] = preview
         case["regime"] = statutes.regime(profile.get("regime", "generic"))
+        case["verification"] = verify.latest(c, case_id)
         return jsonify(enrich_case(case))
 
     @app.post("/api/cases/<int:case_id>/status")
@@ -238,8 +240,29 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
         c = conn_()
         data = body()
         case = cases.mark_status(c, case_id, data.get("status", ""), data.get("note", ""))
+        if data.get("status") == "removed":
+            case["verifications"] = verify.schedule_after_removal(c, case_id)
+            case["verification"] = verify.latest(c, case_id)
         c.commit()
         return jsonify({"case": case, "dashboard": cases.dashboard(c)})
+
+    @app.post("/api/cases/<int:case_id>/verify")
+    def api_case_verify(case_id: int):
+        c = conn_()
+        data = body()
+        mode = str(data.get("mode") or "auto")
+        if mode == "auto":
+            result = verify.check_case(c, case_id)
+        elif mode in ("absent", "still_listed"):
+            result = verify.record_manual(c, case_id, mode, str(data.get("note") or ""))
+        else:
+            raise ValueError("mode must be auto, absent or still_listed")
+        c.commit()
+        case = cases.get_case(c, case_id)
+        if case is None:
+            return bad("case not found", 404)
+        case["verification"] = verify.latest(c, case_id)
+        return jsonify({"verification": result, "case": enrich_case(case), "dashboard": cases.dashboard(c)})
 
     @app.post("/api/cases/<int:case_id>/submit")
     def api_case_submit(case_id: int):
