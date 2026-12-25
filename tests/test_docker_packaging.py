@@ -2,6 +2,7 @@
 import os
 import re
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -114,7 +115,7 @@ def test_dockerignore_keeps_what_the_build_needs():
 def test_compose_files_parse_and_match_the_image_contract():
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
     svc = compose["services"]["unlist"]
-    assert svc["build"] == "." and svc["image"] == "unlist:0.1.0"
+    assert svc["build"] == "." and svc["image"] == "unlist:0.1.1"
     assert svc["volumes"] == ["unlist-data:/data"]
     assert any(":8787" in p for p in svc["ports"])
     assert svc["environment"]["UNLIST_DATA_DIR"] == "/data"
@@ -127,7 +128,7 @@ def test_truenas_compose_is_a_pull_only_custom_app():
     svc = data["services"]["unlist"]
     assert "build" not in svc, "TrueNAS custom apps cannot build images"
     assert "container_name" not in svc
-    assert svc["image"] == "ghcr.io/sirdich/unlist:0.1.0"  # pinned tag, pullable registry image
+    assert svc["image"] == "ghcr.io/sirdich/unlist:0.1.1"  # pinned release, pullable registry image
     assert svc["volumes"] == ["/mnt/tank/apps/unlist:/data"]
     assert svc["environment"] == ["UNLIST_DATA_DIR=/data", "TZ=America/Los_Angeles", "PUID=568", "PGID=568"]
     assert svc["ports"] == ["8787:8787"]
@@ -162,9 +163,10 @@ def test_dockge_compose_is_valid_for_a_dockge_stack():
     assert refs <= set(env), f"undocumented compose variables: {sorted(refs - set(env))}"
     assert set(env) == {"UNLIST_DATA_PATH", "TZ", "PUID", "PGID", "UNLIST_PORT", "UNLIST_BIND_IP", "UNLIST_TAG"}
 
-    # No .env at all: the defaults must still produce a complete, pull-only stack.
+    # No .env at all: the defaults track :latest and pull it on every Deploy.
     svc = yaml.safe_load(_render_compose(raw, {}))["services"]["unlist"]
-    assert svc["image"] == "ghcr.io/sirdich/unlist:0.1.0"
+    assert svc["image"] == "ghcr.io/sirdich/unlist:latest"
+    assert svc["pull_policy"] == "always"  # docker compose up (Dockge "Deploy") pulls first
     assert svc["container_name"] == "unlist" and svc["restart"] == "unless-stopped"
     assert svc["ports"] == ["0.0.0.0:8787:8787"]
     assert svc["volumes"] == ["/mnt/tank/apps/unlist:/data"]
@@ -173,9 +175,10 @@ def test_dockge_compose_is_valid_for_a_dockge_stack():
 
     # The sample .env overrides every knob without changing the stack shape.
     env.update({"UNLIST_DATA_PATH": "/mnt/vault/apps/unlist", "UNLIST_BIND_IP": "127.0.0.1",
-                "UNLIST_PORT": "8087", "UNLIST_TAG": "latest", "TZ": "Europe/Paris"})
+                "UNLIST_PORT": "8087", "UNLIST_TAG": "0.1.1", "TZ": "Europe/Paris"})
     svc = yaml.safe_load(_render_compose(raw, env))["services"]["unlist"]
-    assert svc["image"] == "ghcr.io/sirdich/unlist:latest"
+    assert svc["image"] == "ghcr.io/sirdich/unlist:0.1.1"  # pinning a release still pulls it on Deploy
+    assert svc["pull_policy"] == "always"
     assert svc["ports"] == ["127.0.0.1:8087:8787"]
     assert svc["volumes"] == ["/mnt/vault/apps/unlist:/data"]
     assert "TZ=Europe/Paris" in svc["environment"]
@@ -184,6 +187,41 @@ def test_dockge_compose_is_valid_for_a_dockge_stack():
     readme = (ROOT / "README.md").read_text()
     assert "deploy/dockge-compose.yaml" in readme and "deploy/dockge.env.example" in readme
     assert "Option B — Dockge" in readme
+
+
+def test_version_strings_are_consistent_across_packaging_and_docs():
+    """A release bump must update code, packaging files and the README together."""
+    import unlist
+
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    assert version == unlist.__version__
+
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    assert f"ARG UNLIST_VERSION={version}" in dockerfile
+    assert f"unlist:{version}" in dockerfile  # build/run header comments
+
+    makefile = (ROOT / "Makefile").read_text()
+    assert f"IMAGE ?= unlist:{version}" in makefile and f"VERSION ?= {version}" in makefile
+
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    assert compose["services"]["unlist"]["image"] == f"unlist:{version}"
+
+    truenas = yaml.safe_load((ROOT / "deploy" / "truenas-compose.yaml").read_text())
+    assert truenas["services"]["unlist"]["image"] == f"ghcr.io/sirdich/unlist:{version}"
+
+    # the Dockge stack tracks :latest; the env example documents the pin
+    dockge_env = _parse_env_example((ROOT / "deploy" / "dockge.env.example").read_text())
+    assert dockge_env["UNLIST_TAG"] == "latest"
+
+    readme = (ROOT / "README.md").read_text()
+    assert f"ghcr.io/sirdich/unlist:{version}" in readme and f"docker build -t unlist:{version} ." in readme
+    assert "pull_policy: always" in readme
+
+    # no stale release string on any packaging/doc surface
+    for rel in ("Dockerfile", "Makefile", "docker-compose.yml", "deploy/truenas-compose.yaml",
+                "deploy/dockge-compose.yaml", "deploy/dockge.env.example", "README.md"):
+        text = (ROOT / rel).read_text()
+        assert "0.1.0" not in text, f"{rel} still mentions the old version 0.1.0"
 
 
 def test_github_workflow_publishes_multi_arch_image_to_ghcr():

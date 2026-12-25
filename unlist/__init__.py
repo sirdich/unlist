@@ -1,7 +1,5 @@
 """unlist — self-hosted data-broker removal desk."""
-from .config import PACKAGE_DIR, SEED_DIR, data_dir, db_path, host, port
-
-__version__ = "0.1.0"
+from .config import PACKAGE_DIR, SEED_DIR, __version__, data_dir, db_path, host, port
 
 __all__ = ["__version__", "PACKAGE_DIR", "SEED_DIR", "data_dir", "db_path", "host", "port", "create_app"]
 

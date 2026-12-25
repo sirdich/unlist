@@ -116,8 +116,8 @@ Then:
 ```bash
 docker compose up -d --build        # http://127.0.0.1:8787, data in the unlist-data volume
 # or without compose:
-docker build -t unlist:0.1.0 .
-docker run -d --name unlist -p 127.0.0.1:8787:8787 -v unlist-data:/data unlist:0.1.0
+docker build -t unlist:0.1.1 .
+docker run -d --name unlist -p 127.0.0.1:8787:8787 -v unlist-data:/data unlist:0.1.1
 ```
 
 - The container starts as root only long enough to `chown /data` to **PUID:PGID**
@@ -153,9 +153,9 @@ starts as root.
 
 | Route | How |
 |---|---|
-| **Registry (recommended)** | From any machine with Docker: `docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/sirdich/unlist:0.1.0 --push .` (or `make push`). Or push the repo to GitHub and tag `v0.1.0` — the included workflow `.github/workflows/docker-publish.yml` runs the tests and publishes a multi-arch image to `ghcr.io/<owner>/unlist` (this repo: `ghcr.io/sirdich/unlist`). Make the GHCR package public, or add registry credentials in TrueNAS under **Apps → Settings → Registries** for a private one. |
-| **Build on the NAS over SSH** | Copy/clone the repo onto the NAS and run `sudo docker build -t unlist:0.1.0 .` (the Docker CLI is present on 24.10+ once Apps are enabled). Then use `image: unlist:0.1.0` in the YAML. |
-| **Load a tarball** | `docker save unlist:0.1.0 \| gzip > unlist-0.1.0.tar.gz`, `scp` it to the NAS, `sudo docker load -i unlist-0.1.0.tar.gz`, then use `image: unlist:0.1.0`. |
+| **Registry (recommended)** | From any machine with Docker: `docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/sirdich/unlist:0.1.1 --push .` (or `make push`). Or push the repo to GitHub and tag `v0.1.1` — the included workflow `.github/workflows/docker-publish.yml` runs the tests and publishes a multi-arch image to `ghcr.io/<owner>/unlist` (this repo: `ghcr.io/sirdich/unlist`). Make the GHCR package public, or add registry credentials in TrueNAS under **Apps → Settings → Registries** for a private one. |
+| **Build on the NAS over SSH** | Copy/clone the repo onto the NAS and run `sudo docker build -t unlist:0.1.1 .` (the Docker CLI is present on 24.10+ once Apps are enabled). Then use `image: unlist:0.1.1` in the YAML. |
+| **Load a tarball** | `docker save unlist:0.1.1 \| gzip > unlist-0.1.1.tar.gz`, `scp` it to the NAS, `sudo docker load -i unlist-0.1.1.tar.gz`, then use `image: unlist:0.1.1`. |
 
 Only `linux/amd64` matters for x86-64 NAS boxes; include `linux/arm64` if you
 also run it on ARM.
@@ -168,7 +168,7 @@ your image, dataset path, timezone and PUID/PGID:
 ```yaml
 services:
   unlist:
-    image: ghcr.io/sirdich/unlist:0.1.0
+    image: ghcr.io/sirdich/unlist:0.1.1
     restart: unless-stopped
     ports:
       - "8787:8787"
@@ -199,10 +199,19 @@ normal Dockge stack:
    | `PUID` / `PGID` | `568` / `568` | owner of `/data` (568 = TrueNAS `apps` user); the entrypoint chowns the dataset, then drops to this uid |
    | `UNLIST_PORT` | `8787` | published port (the container port stays 8787) |
    | `UNLIST_BIND_IP` | `0.0.0.0` | `127.0.0.1` or a LAN IP narrows exposure |
-   | `UNLIST_TAG` | `0.1.0` | image tag (`0.1.0`, `0.1`, `latest`, `main`) |
+   | `UNLIST_TAG` | `latest` | image tag — `latest` tracks every tested build from `main`; pin a release with `0.1.1` (or `0.1` / `main`) |
 
-4. **Deploy.** The stack pulls `ghcr.io/sirdich/unlist:${UNLIST_TAG:-0.1.0}`.
-   That GHCR package is **private** unless you changed it, so pick one. Note
+   The stack also sets `pull_policy: always` and defaults to `latest`, so
+   Dockge’s **Deploy** pulls the newest image first — there is no separate
+   *Pull* step. A plain **Restart** does not re-pull. Remove the `pull_policy`
+   line if you build/pre-pull the image yourself (see below).
+
+4. **Deploy.** The stack runs `ghcr.io/sirdich/unlist:${UNLIST_TAG:-latest}`
+   with `pull_policy: always`: every **Deploy** in Dockge checks the registry
+   and pulls the newest image for that tag (`latest` is rebuilt on every push
+   to `main`, only when the CI tests pass; **Restart** doesn’t pull).
+   The GHCR package is **public** for this repo; if you made your own fork
+   private, pick one of the image-access routes below. Note
    that making the *repository* public does not change the package —
    visibility is a package-level setting. A `401 UNAUTHORIZED — authentication
    required` from `https://ghcr.io/token?service=ghcr.io&scope=repository:sirdich/unlist:pull`,
@@ -222,19 +231,22 @@ normal Dockge stack:
      ```
    - **Pull once with a token; Dockge then uses the local image:** create a
      GitHub PAT with `read:packages` and, on the NAS over SSH, run
-     `echo <TOKEN> | sudo docker login ghcr.io -u sirdich --password-stdin && sudo docker pull ghcr.io/sirdich/unlist:0.1.0`.
-     Docker Compose reuses the image that is already present instead of pulling.
+     `echo <TOKEN> | sudo docker login ghcr.io -u sirdich --password-stdin && sudo docker pull ghcr.io/sirdich/unlist:latest`,
+     and delete `pull_policy: always` from the Compose file so Deploy uses the
+     local image instead of trying to pull again.
    - **Build on the NAS with the same tag:** in a checkout of this repo run
-     `sudo docker build -t ghcr.io/sirdich/unlist:0.1.0 .` — no registry needed.
+     `sudo docker build -t ghcr.io/sirdich/unlist:latest .` (then remove
+     `pull_policy: always`) — no registry needed.
 
    The stack definition (already in `deploy/dockge-compose.yaml`):
 
    ```yaml
    services:
      unlist:
-       image: ghcr.io/sirdich/unlist:${UNLIST_TAG:-0.1.0}
+       image: ghcr.io/sirdich/unlist:${UNLIST_TAG:-latest}
        container_name: unlist
        restart: unless-stopped
+       pull_policy: always        # every Deploy pulls the tag above
        ports:
          - "${UNLIST_BIND_IP:-0.0.0.0}:${UNLIST_PORT:-8787}:8787"
        volumes:
@@ -256,9 +268,10 @@ TrueNAS app such as Nginx Proxy Manager). For remote access prefer
 Tailscale/WireGuard over exposing 8787.
 
 **Updating:** pull/build the new tag, then edit the app YAML in TrueNAS
-(Apps → Installed → unlist) and redeploy; `/data` is untouched. With Dockge:
-change the image tag (or `UNLIST_TAG`), then **Pull** (public package, or
-pre-pulled local image) and **Deploy**.
+(Apps → Installed → unlist) and redeploy; `/data` is untouched. With Dockge
+the stack tracks `latest` with `pull_policy: always`, so **Deploy** pulls the
+newest image; to pin a release set `UNLIST_TAG=0.1.1` in the stack’s `.env`
+and **Deploy**. **Restart** alone never pulls.
 
 **Backups:** `/mnt/tank/apps/unlist/unlist.db` is the whole app state — add the
 dataset to a TrueNAS Periodic Snapshot Task, or copy the file while stopped
@@ -431,10 +444,10 @@ are tagged `us`, so a UK user does not get 600 US email requests.
 
 ```bash
 uv pip install -e '.[dev]'
-.venv/bin/python -m pytest        # 75 tests
+.venv/bin/python -m pytest        # 76 tests
 ```
 
-The suite (75 tests) covers seed import and merging, region filtering,
+The suite (76 tests) covers seed import and merging, region filtering,
 profile/regime suggestion, queueing (email + manual), dry-run/test-recipient/
 failure paths, real SMTP delivery through an in-process `aiosmtpd` server, the
 worker thread, follow-ups, deadline/overdue calculation, status changes,
@@ -476,7 +489,7 @@ unlist/
   deploy/dockge.env.example   sample .env for the Dockge stack
   deploy/unlist.service
   .github/workflows/docker-publish.yml   tests → multi-arch image → GHCR
-  tests/              75 pytest tests (incl. entrypoint + packaging checks)
+  tests/              76 pytest tests (incl. entrypoint + packaging checks)
   Dockerfile, docker-compose.yml, .dockerignore, Makefile, pyproject.toml
 ```
 

@@ -3,7 +3,7 @@
 #                  Application Name: unlist
 #
 # Replace before installing:
-#   image                 ghcr.io/sirdich/unlist:0.1.0   (or unlist:0.1.0 if you built/loaded it on the NAS)
+#   image                 ghcr.io/sirdich/unlist:0.1.1   (or a local tag if you built/loaded it on the NAS; :latest tracks main)
 #   /mnt/tank/apps/unlist the host dataset you created for unlist's database
 #   TZ                    your timezone (IANA name)
 #
@@ -17,7 +17,7 @@
 #  - Do NOT add `build:` here: TrueNAS custom apps only pull images.
 services:
   unlist:
-    image: ghcr.io/sirdich/unlist:0.1.0
+    image: ghcr.io/sirdich/unlist:0.1.1
     restart: unless-stopped
     ports:
       - "8787:8787"

@@ -7,18 +7,25 @@
 # Defaults assume:
 #   data dataset   /mnt/tank/apps/unlist   (create it on TrueNAS first)
 #   owner          PUID/PGID 568:568       (the TrueNAS "apps" user)
+#   image          ghcr.io/sirdich/unlist:latest
+#
+# Pulling the newest build ("just pull latest"):
+#   The stack tracks the :latest tag — rebuilt on every push to main, only when
+#   the CI tests pass — and pull_policy: always makes every Dockge "Deploy"
+#   (docker compose up) fetch that tag first, so there is no separate Pull step.
+#   A plain "Restart" does not re-pull. To pin a release instead, set
+#   UNLIST_TAG=0.1.1 (or 0.1 / main) in the stack's .env. If you build the image
+#   locally or keep the GHCR package private and pre-pull it, delete the
+#   pull_policy line so Compose doesn't try to reach the registry.
 #
 # All host paths are resolved by the Docker daemon on TrueNAS: use /mnt/...
 # host paths, never paths inside the Dockge container.
-#
-# Image: ghcr.io/sirdich/unlist is a PRIVATE package unless you made it public.
-# See README -> TrueNAS -> Dockge for the three ways to get it (public package,
-# docker login + pull on the NAS, or build locally with the same tag).
 services:
   unlist:
-    image: ghcr.io/sirdich/unlist:${UNLIST_TAG:-0.1.0}
+    image: ghcr.io/sirdich/unlist:${UNLIST_TAG:-latest}
     container_name: unlist
     restart: unless-stopped
+    pull_policy: always
     ports:
       # Reachable on the LAN by default. Set UNLIST_BIND_IP=127.0.0.1 (or a
       # single LAN IP) in .env to narrow it; the UI has no login.
