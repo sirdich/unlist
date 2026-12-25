@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 SEED_DIR = PACKAGE_DIR / "data" / "seed"

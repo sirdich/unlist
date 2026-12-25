@@ -46,6 +46,11 @@ queue to brokers.
   sent today / daily limit, last error), a red banner when sends fail,
   auto-pause after 5 consecutive failures, a daily send cap, retry-all-failed,
   and a one-click SMTP diagnosis that shows the mail server's exact reply.
+- **AI help (Ollama Cloud)** — optional assistant that doesn't just chat: it
+  reads the tracker and **acts on items that need attention** through tools —
+  triage replies, set case statuses with quoted notes, add notes, queue
+  follow-ups, and record manual submissions you confirm. No web browsing and
+  no direct email; every action is logged and reversible in the UI.
 - **Deadline tracking** — every sent request gets a legal deadline; overdue
   cases and replies that need action surface on the dashboard.
 - **Replies** — optional IMAP polling (or paste a reply into a case) matches
@@ -116,8 +121,8 @@ Then:
 ```bash
 docker compose up -d --build        # http://127.0.0.1:8787, data in the unlist-data volume
 # or without compose:
-docker build -t unlist:0.1.1 .
-docker run -d --name unlist -p 127.0.0.1:8787:8787 -v unlist-data:/data unlist:0.1.1
+docker build -t unlist:0.1.2 .
+docker run -d --name unlist -p 127.0.0.1:8787:8787 -v unlist-data:/data unlist:0.1.2
 ```
 
 - The container starts as root only long enough to `chown /data` to **PUID:PGID**
@@ -126,8 +131,9 @@ docker run -d --name unlist -p 127.0.0.1:8787:8787 -v unlist-data:/data unlist:0
   If you start the container with a non-root `user:`, the entrypoint skips the
   chown and expects `/data` to be writable already.
 - Environment: `TZ` (IANA name), `PUID`, `PGID`, `UNLIST_PORT`,
-  `UNLIST_DISABLE_WORKER=1`. The published port stays on loopback by default —
-  the UI has no login.
+  `UNLIST_DISABLE_WORKER=1`; optional AI help: `OLLAMA_API_KEY`, `OLLAMA_MODEL`,
+  `OLLAMA_BASE_URL`. The published port stays on loopback by default — the UI
+  has no login.
 - `HEALTHCHECK` polls `/healthz` every 30 s; `docker logs unlist` shows startup
   and errors. `STOPSIGNAL SIGTERM` gives the sender thread a clean stop.
 - Image builds are multi-arch friendly (pure Python): `docker buildx build
@@ -153,9 +159,9 @@ starts as root.
 
 | Route | How |
 |---|---|
-| **Registry (recommended)** | From any machine with Docker: `docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/sirdich/unlist:0.1.1 --push .` (or `make push`). Or push the repo to GitHub and tag `v0.1.1` — the included workflow `.github/workflows/docker-publish.yml` runs the tests and publishes a multi-arch image to `ghcr.io/<owner>/unlist` (this repo: `ghcr.io/sirdich/unlist`). Make the GHCR package public, or add registry credentials in TrueNAS under **Apps → Settings → Registries** for a private one. |
-| **Build on the NAS over SSH** | Copy/clone the repo onto the NAS and run `sudo docker build -t unlist:0.1.1 .` (the Docker CLI is present on 24.10+ once Apps are enabled). Then use `image: unlist:0.1.1` in the YAML. |
-| **Load a tarball** | `docker save unlist:0.1.1 \| gzip > unlist-0.1.1.tar.gz`, `scp` it to the NAS, `sudo docker load -i unlist-0.1.1.tar.gz`, then use `image: unlist:0.1.1`. |
+| **Registry (recommended)** | From any machine with Docker: `docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/sirdich/unlist:0.1.2 --push .` (or `make push`). Or push the repo to GitHub and tag `v0.1.2` — the included workflow `.github/workflows/docker-publish.yml` runs the tests and publishes a multi-arch image to `ghcr.io/<owner>/unlist` (this repo: `ghcr.io/sirdich/unlist`). Make the GHCR package public, or add registry credentials in TrueNAS under **Apps → Settings → Registries** for a private one. |
+| **Build on the NAS over SSH** | Copy/clone the repo onto the NAS and run `sudo docker build -t unlist:0.1.2 .` (the Docker CLI is present on 24.10+ once Apps are enabled). Then use `image: unlist:0.1.2` in the YAML. |
+| **Load a tarball** | `docker save unlist:0.1.2 \| gzip > unlist-0.1.2.tar.gz`, `scp` it to the NAS, `sudo docker load -i unlist-0.1.2.tar.gz`, then use `image: unlist:0.1.2`. |
 
 Only `linux/amd64` matters for x86-64 NAS boxes; include `linux/arm64` if you
 also run it on ARM.
@@ -168,7 +174,7 @@ your image, dataset path, timezone and PUID/PGID:
 ```yaml
 services:
   unlist:
-    image: ghcr.io/sirdich/unlist:0.1.1
+    image: ghcr.io/sirdich/unlist:0.1.2
     restart: unless-stopped
     ports:
       - "8787:8787"
@@ -199,7 +205,9 @@ normal Dockge stack:
    | `PUID` / `PGID` | `568` / `568` | owner of `/data` (568 = TrueNAS `apps` user); the entrypoint chowns the dataset, then drops to this uid |
    | `UNLIST_PORT` | `8787` | published port (the container port stays 8787) |
    | `UNLIST_BIND_IP` | `0.0.0.0` | `127.0.0.1` or a LAN IP narrows exposure |
-   | `UNLIST_TAG` | `latest` | image tag — `latest` tracks every tested build from `main`; pin a release with `0.1.1` (or `0.1` / `main`) |
+   | `UNLIST_TAG` | `latest` | image tag — `latest` tracks every tested build from `main`; pin a release with `0.1.2` (or `0.1` / `main`) |
+   | `OLLAMA_API_KEY` | empty | optional — Ollama Cloud API key for AI help; leave empty to set it in Settings → AI help |
+   | `OLLAMA_MODEL` | empty | optional — model for AI help (e.g. `gpt-oss:120b`); empty = default or the value saved in Settings |
 
    The stack also sets `pull_policy: always` and defaults to `latest`, so
    Dockge’s **Deploy** pulls the newest image first — there is no separate
@@ -270,7 +278,7 @@ Tailscale/WireGuard over exposing 8787.
 **Updating:** pull/build the new tag, then edit the app YAML in TrueNAS
 (Apps → Installed → unlist) and redeploy; `/data` is untouched. With Dockge
 the stack tracks `latest` with `pull_policy: always`, so **Deploy** pulls the
-newest image; to pin a release set `UNLIST_TAG=0.1.1` in the stack’s `.env`
+newest image; to pin a release set `UNLIST_TAG=0.1.2` in the stack’s `.env`
 and **Deploy**. **Restart** alone never pulls.
 
 **Backups:** `/mnt/tank/apps/unlist/unlist.db` is the whole app state — add the
@@ -409,6 +417,56 @@ even without Gmail; egress port 587 blocked on the network (then try 465).
 - Treat the classification as a first pass; the reply text and a status
   selector are right there.
 
+## AI help (Ollama Cloud)
+
+An optional in-app assistant on its own **AI help** page (`#/ai`), backed by
+[Ollama Cloud](https://ollama.com)'s hosted API and your API key. It can **act
+on items that need attention** through a small tool set — the same moves you
+would make by hand in the UI:
+
+- read the tracker (`overview`, `list_attention`, `get_case`, `list_cases`);
+- **set a case status with a note** — auto-acknowledgement → back to *sent*;
+  “no data held” / not a data broker → *removed*; refusal → *rejected*;
+  bounced/blocked mailbox → *skipped*; “use our web form” → keep
+  *action_needed* and note the form URL;
+- add notes, **queue follow-ups** for overdue email cases (they still go through
+  the outbox — test mode, daily limit and auto-pause apply), mark a manual
+  follow-up as sent, or a web-form opt-out as submitted (only when you confirm
+  you did it).
+
+![AI help](docs/ai-help.png)
+
+**What it cannot do:** browse websites, fill external opt-out forms, click
+email verification links or read your mailbox — the app runs in a container and
+the assistant has no browser; it also cannot send arbitrary email
+(`queue_followup` is the only outgoing action and uses the normal outbox). The
+system prompt encodes the triage policy, requires a quoted note with every
+status change, and forbids inventing facts, links or legal advice. Every tool
+call is written to the Activity log (`ai` events), and the chat history lives in
+the local database (`ai_messages`) until you clear it.
+
+### Setup
+
+1. Create an API key at **ollama.com → API keys**.
+2. **Settings → AI help — Ollama Cloud**: paste the key, **Save settings**, click
+   **Load models** (lists what your key can call), pick a model, **Save**.
+3. Open **AI help** in the sidebar. Choose *Whole tracker* or a single case (the
+   case drawer has **Ask AI about this case**), then use a quick action —
+   **Handle needs-attention items**, **What needs attention?**, **Explain this
+   case** — or type your own instruction (“queue follow-ups for anything
+   overdue”, “mark case 175 as no data held”).
+
+Or configure it with environment variables instead of the UI (handy for
+Docker/TrueNAS): `OLLAMA_API_KEY`, `OLLAMA_MODEL`, and `OLLAMA_BASE_URL` for a
+compatible endpoint. The Dockge stack passes `OLLAMA_API_KEY` / `OLLAMA_MODEL`
+from its `.env` through to the container; values saved in the app win.
+
+**Privacy:** your message, the recent chat turns and the tracker data the
+assistant reads (case counts, broker replies, case details, a profile summary
+without email addresses or secrets) are sent to Ollama Cloud to generate the
+answer. Your SMTP/IMAP passwords and the API key are never put in a prompt. The
+key is stored in the local SQLite database (mode 600) like the mailbox password.
+
 ## Brokers and data sources
 
 | Source | What it gives | Licence |
@@ -444,10 +502,10 @@ are tagged `us`, so a UK user does not get 600 US email requests.
 
 ```bash
 uv pip install -e '.[dev]'
-.venv/bin/python -m pytest        # 76 tests
+.venv/bin/python -m pytest        # 85 tests
 ```
 
-The suite (76 tests) covers seed import and merging, region filtering,
+The suite (85 tests) covers seed import and merging, region filtering,
 profile/regime suggestion, queueing (email + manual), dry-run/test-recipient/
 failure paths, real SMTP delivery through an in-process `aiosmtpd` server, the
 worker thread, follow-ups, deadline/overdue calculation, status changes,
@@ -455,8 +513,10 @@ template rendering and reset, the printable letter, reply classification, IMAP
 polling against a fake IMAP server, reply-link extraction, secret handling, sending-health reporting,
 the daily cap, auto-pause after repeated failures + retry-all, actionable
 Gmail 534 errors, the SMTP probe, draft re-rendering on profile/template
-changes, and the container packaging (entrypoint PUID/PGID behaviour, Dockerfile
-contract, compose + TrueNAS + Dockge YAML shape, GitHub Actions workflow).
+changes, the AI help agent (Ollama Cloud settings/env fallback, tool-calling
+loop, every tool, error mapping, history), and the container packaging
+(entrypoint PUID/PGID behaviour, Dockerfile contract, compose + TrueNAS +
+Dockge YAML shape, GitHub Actions workflow).
 
 **Verified in a browser** (Chrome, desktop + narrow viewport): dashboard,
 broker filters/search/bulk-select/queueing, case drawer (follow-up, preview,
@@ -477,6 +537,7 @@ unlist/
     cases.py          queueing, statuses, deadlines, follow-ups, dashboard
     letters.py        request/follow-up templates + Jinja rendering
     mailer.py         SMTP delivery, outbox worker thread
+    ai.py             AI help: Ollama Cloud client, tools, triage prompt, agent loop
     inbox.py          IMAP polling, reply matching + classification
     statutes.py       legal regimes, deadlines, coverage matching
     templates/        index.html (SPA shell), letter.html (print letter)
@@ -489,7 +550,7 @@ unlist/
   deploy/dockge.env.example   sample .env for the Dockge stack
   deploy/unlist.service
   .github/workflows/docker-publish.yml   tests → multi-arch image → GHCR
-  tests/              76 pytest tests (incl. entrypoint + packaging checks)
+  tests/              85 pytest tests (incl. AI help, entrypoint + packaging checks)
   Dockerfile, docker-compose.yml, .dockerignore, Makefile, pyproject.toml
 ```
 

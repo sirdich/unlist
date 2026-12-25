@@ -8,7 +8,7 @@ from datetime import date
 
 from flask import Flask, g, jsonify, render_template, request
 
-from . import __version__, brokers, cases, config, db, inbox, letters, mailer, statutes
+from . import __version__, ai, brokers, cases, config, db, inbox, letters, mailer, statutes
 
 TEMPLATE_LABELS = {
     "request_ccpa": "Request — California (CCPA/CPRA)",
@@ -64,6 +64,10 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
     def _value_error(exc):
         return bad(str(exc), 400)
 
+    @app.errorhandler(ai.AIError)
+    def _ai_error(exc):
+        return bad(str(exc), getattr(exc, "status", 502))
+
     @app.errorhandler(404)
     def _not_found(_exc):
         if request.path.startswith("/api/"):
@@ -110,6 +114,7 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
             "facets": brokers.facets(c),
             "seed": db.get_setting(c, "seed_loaded"),
             "identity_block": letters.profile_context(p)["identity_block"],
+            "ai": ai.config(c)["public"],
             "template_keys": [{"key": k, "label": TEMPLATE_LABELS.get(k, k)} for k in letters.TEMPLATE_KEYS],
         })
 
@@ -355,6 +360,34 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
         res = inbox.poll_inbox(c)
         c.commit()
         return jsonify({**res, "dashboard": cases.dashboard(c)})
+
+    # ------------------------------------------------------------------- ai
+    @app.get("/api/ai/chat")
+    def api_ai_chat_get():
+        c = conn_()
+        cfg = ai.config(c)
+        return jsonify({**cfg["public"], "messages": ai.history(c)})
+
+    @app.post("/api/ai/chat")
+    def api_ai_chat():
+        c = conn_()
+        data = body()
+        res = ai.run_agent(c, data.get("message", ""), data.get("case_id"))
+        res["dashboard"] = cases.dashboard(c)
+        return jsonify(res)
+
+    @app.post("/api/ai/clear")
+    def api_ai_clear():
+        c = conn_()
+        ai.clear_history(c)
+        c.commit()
+        return jsonify({"ok": True, "messages": []})
+
+    @app.post("/api/ai/models")
+    def api_ai_models():
+        c = conn_()
+        names = ai.list_models(c)
+        return jsonify({"models": names, "count": len(names)})
 
     # ------------------------------------------------------------- settings
     @app.put("/api/settings")

@@ -39,13 +39,22 @@ DEFAULT_SETTINGS = {
     "imap_mailbox": "INBOX",
     "imap_last_uid": 0,
     "ca_last_refresh": "",
+    "ai_enabled": True,
+    "ai_api_key": "",
+    "ai_base_url": "https://ollama.com",
+    "ai_model": "gpt-oss:120b",
 }
 
-SECRET_KEYS = ("smtp_password", "imap_password")
+SECRET_KEYS = ("smtp_password", "imap_password", "ai_api_key")
 
 
 def ensure_defaults(conn) -> None:
     for key, value in DEFAULT_SETTINGS.items():
+        if key.startswith("ai_"):
+            # AI keys are not seeded into the database: env vars (OLLAMA_API_KEY …)
+            # should work until the user saves values in Settings → AI help, and
+            # mailer.settings() still merges these defaults for display.
+            continue
         if db.get_setting(conn, key, None) is None:
             db.set_setting(conn, key, value)
 
@@ -84,6 +93,16 @@ def save_settings(conn, data: dict) -> dict:
                 db.set_setting(conn, "auto_pause_reason", "")  # resuming clears an auto-pause reason
         if key == "smtp_security" and value not in ("starttls", "ssl", "none"):
             continue
+        if key == "ai_enabled":
+            value = bool(value)
+        if key == "ai_base_url":
+            value = str(value).strip().rstrip("/") or "https://ollama.com"
+            if not value.startswith(("http://", "https://")):
+                value = "https://" + value
+        if key == "ai_model":
+            value = str(value).strip()[:120]
+        if key == "ai_api_key":
+            value = str(value).strip()
         if key == "send_interval":
             value = max(0, min(int(value), 600))
         if key == "daily_limit":

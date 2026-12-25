@@ -132,6 +132,14 @@ CREATE TABLE IF NOT EXISTS templates (
     body TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS ai_messages (
+    id INTEGER PRIMARY KEY,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    case_id INTEGER,
+    created_at TEXT NOT NULL DEFAULT ''
+);
 """
 
 

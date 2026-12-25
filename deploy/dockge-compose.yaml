@@ -14,7 +14,7 @@
 #   the CI tests pass — and pull_policy: always makes every Dockge "Deploy"
 #   (docker compose up) fetch that tag first, so there is no separate Pull step.
 #   A plain "Restart" does not re-pull. To pin a release instead, set
-#   UNLIST_TAG=0.1.1 (or 0.1 / main) in the stack's .env. If you build the image
+#   UNLIST_TAG=0.1.2 (or 0.1 / main) in the stack's .env. If you build the image
 #   locally or keep the GHCR package private and pre-pull it, delete the
 #   pull_policy line so Compose doesn't try to reach the registry.
 #
@@ -37,3 +37,7 @@ services:
       - TZ=${TZ:-UTC}
       - PUID=${PUID:-568}
       - PGID=${PGID:-568}
+      # Optional: Ollama Cloud key/model for the built-in AI help. Leave empty
+      # to configure AI help in the app (Settings -> AI help) instead.
+      - OLLAMA_API_KEY=${OLLAMA_API_KEY:-}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-}

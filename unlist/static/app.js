@@ -15,6 +15,8 @@ const S = {
   templates: { items: [], labels: {}, active: 'request_ccpa', drafts: {}, brokers: null },
   openCase: null,
   manualFollowup: null,
+  ai: { caseId: null, messages: [], lastActions: null, lastError: '', busy: false,
+        configured: false, enabled: true, model: '', base_url: '', cases: [], models: null },
 };
 
 /* ------------------------------------------------------------------ utils */
@@ -228,6 +230,7 @@ function renderRoute() {
     case 'cases': renderCasesPage(view); break;
     case 'outbox': renderOutboxPage(view); break;
     case 'inbox': renderInboxPage(view); break;
+    case 'ai': renderAiPage(view); break;
     case 'templates': renderTemplatesPage(view); break;
     case 'profile': renderProfilePage(view); break;
     case 'settings': renderSettingsPage(view); break;
@@ -635,6 +638,7 @@ function renderDrawer() {
   if (!isForm && c.status === 'queued') {
     actions += `<span class="hint">Request is drafted in the outbox and will send automatically when test mode is off and sending is not paused.</span>`;
   }
+  actions += `<button class="btn ghost" data-action="ask-ai" data-id="${c.id}">Ask AI about this case</button>`;
   actions += `<a class="btn ghost" href="/api/cases/${c.id}/letter" target="_blank" rel="noopener">Printable letter ↗</a>`;
 
   const messages = (c.messages || []).map((m) => {
@@ -835,6 +839,109 @@ async function loadReplies() {
     html += `</div>`;
     wrap.innerHTML = html;
   } catch (e) { toast(e.message, 'err'); }
+}
+
+/* ---------------------------------------------------------------- AI help */
+function aiEscape(text) {
+  let html = esc(text || '');
+  html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  html = html.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
+  return html.split('\n').map((line) => {
+    const t = line.trim();
+    if (/^[-*•]\s+/.test(t)) return '<div class="ai-li">• ' + t.replace(/^[-*•]\s+/, '') + '</div>';
+    if (/^#{1,3}\s+/.test(t)) return '<div class="ai-h">' + t.replace(/^#{1,3}\s+/, '') + '</div>';
+    return line ? '<div>' + line + '</div>' : '<div class="ai-gap"></div>';
+  }).join('');
+}
+
+async function renderAiPage(view) {
+  view.innerHTML = `<div class="card"><div class="loading">Loading AI help…</div></div>`;
+  try {
+    const data = await api('/api/ai/chat');
+    S.ai.configured = !!data.configured; S.ai.enabled = !!data.enabled;
+    S.ai.model = data.model || ''; S.ai.base_url = data.base_url || '';
+    S.ai.messages = data.messages || [];
+    S.ai.lastActions = null; S.ai.lastError = '';
+    const cs = await api('/api/cases?limit=200');
+    S.ai.cases = cs.items || [];
+    if (S.ai.caseId && !S.ai.cases.some((c) => c.id === S.ai.caseId)) S.ai.caseId = null;
+  } catch (e) {
+    view.innerHTML = `<div class="card"><p class="muted">${esc(e.message)}</p></div>`;
+    return;
+  }
+  drawAiPage(view);
+}
+
+function drawAiPage(view) {
+  const ai = S.ai;
+  const opts = ['<option value="" ' + (!ai.caseId ? 'selected' : '') + '>Whole tracker — dashboard + needs-attention list</option>']
+    .concat((ai.cases || []).map((c) => `<option value="${c.id}" ${String(ai.caseId) === String(c.id) ? 'selected' : ''}>#${c.id} ${esc((c.broker_name || '').slice(0, 42))} — ${esc(statusLabel(c.status))}</option>`)).join('');
+  const bubbles = (ai.messages || []).map((m) => {
+    if (m.role === 'user') return `<div class="chat-msg user"><div class="chat-who">You</div><div class="chat-body">${aiEscape(m.content)}</div></div>`;
+    return `<div class="chat-msg assistant"><div class="chat-who">AI${ai.model ? ' · ' + esc(ai.model) : ''}</div><div class="chat-body">${aiEscape(m.content)}</div></div>`;
+  }).join('');
+  const thinking = ai.busy ? `<div class="chat-msg assistant"><div class="chat-who">AI${ai.model ? ' · ' + esc(ai.model) : ''}</div><div class="chat-body muted">Thinking…</div></div>` : '';
+  const actions = (ai.lastActions && ai.lastActions.length)
+    ? `<div class="chat-actions"><span class="muted small">Actions taken in the last answer:</span>${ai.lastActions.map((a) => `<span class="chip ${a.ok ? 'chip-ok' : 'chip-rejected'}" title="${esc(a.args || '')}">${a.ok ? '✓' : '✗'} ${esc(a.tool)}</span>`).join('')}</div>`
+    : '';
+  const err = ai.lastError ? `<div class="banner fail mt12"><span>${esc(ai.lastError)}</span></div>` : '';
+  const disabled = !ai.configured || ai.busy;
+  const quickCase = ai.caseId ? `<button class="btn sm" data-action="ai-quick" data-text="Look at the selected case and tell me exactly what to do next.">Explain this case</button>` : '';
+  view.innerHTML = `
+  <div class="page-head">
+    <div>
+      <h1>AI help</h1>
+      <p class="sub">An assistant that can read your tracker and <strong>act</strong> on items that need attention — triage replies, change case statuses with notes, queue follow-ups. It runs on Ollama Cloud and only does what its tools allow: no web browsing, no direct email — outgoing mail goes through the outbox.</p>
+    </div>
+    <div class="head-actions"><button class="btn ghost" data-action="ai-clear" ${ai.messages.length ? '' : 'disabled'}>Clear conversation</button></div>
+  </div>
+  ${ai.configured ? '' : `<div class="banner test"><span>🔑 <strong>AI help isn't connected yet.</strong> Add your Ollama Cloud API key in Settings → AI help (or set <code>OLLAMA_API_KEY</code> in the environment), then load and pick a model.</span><span class="grow"></span><a class="btn sm" href="#/settings">Open settings</a></div>`}
+  <div class="card">
+    <div class="row between">
+      <label class="field grow" style="flex:1;min-width:240px">Context for the assistant
+        <select id="ai-case" class="input">${opts}</select>
+      </label>
+      <span class="chip ${ai.busy ? 'chip-warn' : ai.configured ? 'chip-ok' : 'chip-rejected'}">${ai.busy ? 'Thinking…' : ai.configured ? esc(ai.model || 'model set') : 'not connected'}</span>
+    </div>
+    <div id="ai-chat" class="chat mt12">${bubbles || `<div class="empty"><strong>Ask the assistant to work through what needs attention</strong>It can read every case, quote replies, mark clear outcomes (auto-acks, “no data held”, refusals, bounces), note web-form links, and queue follow-ups. It never invents facts and never emails brokers directly.</div>`}${thinking}</div>
+    ${actions}${err}
+    <div class="row mt12">
+      <button class="btn sm" data-action="ai-quick" data-text="Review everything that needs attention. Action the clear cases (auto-acknowledgements, no-data confirmations, refusals, bounced/blocked mailboxes) and add notes for anything that needs a web form or missing information. Then summarise what you changed and what still needs me.">Handle needs-attention items</button>
+      <button class="btn sm" data-action="ai-quick" data-text="What needs my attention right now? Give me a short, prioritised list.">What needs attention?</button>
+      ${quickCase}
+    </div>
+    <form id="ai-form" class="mt12">
+      <textarea id="ai-input" class="input" rows="3" placeholder="Ask the assistant… e.g. “triage case 130”, “queue follow-ups for anything overdue”, “mark case 175 as no data held”"></textarea>
+      <div class="form-actions">
+        <button class="btn primary" type="submit" ${disabled ? 'disabled' : ''}>Send</button>
+        <span class="hint">Messages and the tracker data the assistant reads (broker replies, case details, counts) are sent to Ollama Cloud. Nothing is sent to brokers except follow-ups queued through the outbox (test mode and daily limit apply).</span>
+      </div>
+    </form>
+  </div>`;
+  const chat = $('#ai-chat');
+  if (chat) chat.scrollTop = chat.scrollHeight;
+}
+
+async function aiSend(text) {
+  const msg = (text || '').trim();
+  if (!msg || S.ai.busy) return;
+  if (!S.ai.configured) { toast('Connect Ollama Cloud first: Settings → AI help (API key + model).', 'warn'); return; }
+  S.ai.busy = true; S.ai.lastError = ''; S.ai.lastActions = null;
+  S.ai.messages.push({ role: 'user', content: msg });
+  drawAiPage($('#view'));
+  try {
+    const res = await api('/api/ai/chat', { method: 'POST', body: { message: msg, case_id: S.ai.caseId || null } });
+    S.ai.messages = res.history || S.ai.messages;
+    S.ai.lastActions = res.actions || [];
+    if (res.dashboard) { S.state.dashboard = res.dashboard; await refreshState(); }
+  } catch (e) {
+    S.ai.messages.pop();
+    S.ai.lastError = e.message || String(e);
+    toast(S.ai.lastError, 'err');
+  } finally {
+    S.ai.busy = false;
+    if (S.route === 'ai') drawAiPage($('#view'));
+  }
 }
 
 /* -------------------------------------------------------------- templates */
@@ -1097,6 +1204,30 @@ function renderSettingsPage(view) {
     </div>
 
     <div class="card">
+      <h2>AI help — Ollama Cloud</h2>
+      <div class="stack mt12">
+        <label class="check"><input type="checkbox" name="ai_enabled" ${chk(s.ai_enabled)}>
+          <span>Enable AI help <small>Adds an “AI help” page whose assistant can read your tracker and take actions on cases that need attention. Stays inactive until an API key is present.</small></span></label>
+        <div class="form-grid">
+          <label class="field">Ollama Cloud API key <span class="tip">Create one at ollama.com → API keys. Stored locally like the SMTP password; the environment variables OLLAMA_API_KEY / OLLAMA_MODEL / OLLAMA_BASE_URL also work (values saved here win).</span>
+            <input name="ai_api_key" class="input" type="password" value="" placeholder="${s.ai_api_key_set ? '•••••••• saved — leave blank to keep' : 'Ollama Cloud API key'}" autocomplete="new-password">
+          </label>
+          <label class="field">Base URL <span class="tip">Ollama Cloud's hosted API (it serves /api/chat and /api/tags).</span>
+            <input name="ai_base_url" class="input" value="${esc(s.ai_base_url || 'https://ollama.com')}">
+          </label>
+          <label class="field">Model <span class="tip">Save the key first, then “Load models” lists what it can call.</span>
+            <input name="ai_model" class="input" list="ai-models-list" value="${esc(s.ai_model || '')}" placeholder="gpt-oss:120b">
+            <datalist id="ai-models-list">${(S.ai.models || []).map((m) => `<option value="${esc(m)}"></option>`).join('')}</datalist>
+          </label>
+          <div class="field">Connection
+            <div class="row"><button class="btn" type="button" data-action="ai-load-models">Load models</button><span class="hint" id="ai-models-hint">${S.ai.models ? esc(S.ai.models.length + ' model(s) found — pick one above') : ''}</span></div>
+          </div>
+        </div>
+      </div>
+      <p class="hint mt8">Get a key at ollama.com → API keys, paste it above and Save settings, then Load models, choose one and Save again. The assistant sends your messages plus the tracker data it reads to Ollama Cloud; it never receives your SMTP/IMAP passwords or the API key itself.</p>
+    </div>
+
+    <div class="card">
       <div class="row between">
         <div><h2>Registry</h2><p class="hint">The California registry is the live source for US broker contacts and their deletion track records. ${S.state.seed ? `Seed imported ${fmtDateTime(S.state.seed.at)} (${S.state.seed.ca} registry rows, ${S.state.seed.people_search} people-search, ${S.state.seed.intl} international).` : ''}</p></div>
         <button class="btn" type="button" data-action="refresh-registry">↻ Refresh CPPA registry</button>
@@ -1119,6 +1250,8 @@ async function saveSettings(form) {
   data.worker_paused = form.querySelector('[name=worker_paused]').checked;
   data.smtp_password = form.querySelector('[name=smtp_password]').value;
   data.imap_password = form.querySelector('[name=imap_password]').value;
+  data.ai_enabled = form.querySelector('[name=ai_enabled]').checked;
+  data.ai_api_key = form.querySelector('[name=ai_api_key]').value;
   try {
     const res = await api('/api/settings', { method: 'PUT', body: data });
     S.state.settings = res.settings;
@@ -1327,6 +1460,34 @@ document.addEventListener('click', async (e) => {
         });
         break;
       }
+      case 'ai-quick': await aiSend(el.dataset.text || ''); break;
+      case 'ask-ai': {
+        S.ai.caseId = Number(id); closeDrawer();
+        if (location.hash === '#/ai') renderRoute(); else location.hash = '#/ai';
+        break;
+      }
+      case 'ai-clear': {
+        if (!confirm('Clear the AI conversation history?')) break;
+        try {
+          await api('/api/ai/clear', { method: 'POST' });
+          S.ai.messages = []; S.ai.lastActions = null; S.ai.lastError = '';
+          if (S.route === 'ai') drawAiPage($('#view'));
+          toast('Conversation cleared', 'ok');
+        } catch (err) { toast(err.message, 'err'); }
+        break;
+      }
+      case 'ai-load-models': {
+        await withBusy(el, async () => {
+          try {
+            const res = await api('/api/ai/models', { method: 'POST' });
+            S.ai.models = res.models || [];
+            toast(res.count ? `${res.count} model(s) available: ${S.ai.models.slice(0, 5).join(', ')}${res.count > 5 ? ' …' : ''}` : 'No models returned by this key', res.count ? 'ok' : 'warn');
+            const dl = $('#ai-models-list'); if (dl) dl.innerHTML = S.ai.models.map((m) => `<option value="${esc(m)}"></option>`).join('');
+            const hint = $('#ai-models-hint'); if (hint) hint.textContent = res.count ? `${res.count} model(s) found — pick one above` : 'no models found';
+          } catch (err) { toast(err.message, 'err'); }
+        });
+        break;
+      }
       case 'template-tab': {
         S.templates.active = el.dataset.key;
         drawTemplatesPage($('#view'));
@@ -1372,6 +1533,12 @@ document.addEventListener('submit', async (e) => {
       toast(rer ? `Template saved — ${rer} queued draft${rer === 1 ? '' : 's'} re-rendered` : 'Template saved', 'ok');
       drawTemplatesPage($('#view'));
     }
+    else if (form.id === 'ai-form') {
+      e.preventDefault();
+      const input = $('#ai-input');
+      const text = input ? input.value : '';
+      if (text.trim()) { if (input) input.value = ''; await aiSend(text); }
+    }
     else if (form.id === 'note-form') {
       e.preventDefault();
       const id = form.dataset.caseId;
@@ -1411,6 +1578,7 @@ document.addEventListener('change', (e) => {
     renderBrokerResults();
     return;
   }
+  if (t.id === 'ai-case') { S.ai.caseId = t.value ? Number(t.value) : null; drawAiPage($('#view')); return; }
   const filterMap = { 'broker-regime': 'regime', 'broker-channel': 'channel', 'broker-category': 'category', 'broker-status': 'status', 'broker-sort': 'sort' };
   if (filterMap[t.id]) {
     S.brokers[filterMap[t.id]] = t.value;
