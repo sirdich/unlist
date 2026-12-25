@@ -1,6 +1,6 @@
 [project]
 name = "unlist"
-version = "0.1.2"
+version = "0.1.3"
 description = "Self-hosted data-broker removal desk — a free, local alternative to Incogni / DeleteMe"
 readme = "README.md"
 requires-python = ">=3.11"

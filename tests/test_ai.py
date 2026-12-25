@@ -136,12 +136,61 @@ def test_agent_reports_tool_errors_and_respects_step_limit(client, ready_profile
     tool_msgs = [m for m in calls[1] if m["role"] == "tool"]
     assert len(tool_msgs) == 3 and "not found" in tool_msgs[0]["content"] and "unknown status" in tool_msgs[1]["content"]
 
-    # a model that keeps calling tools forever is stopped at MAX_STEPS
-    monkeypatch.setattr(ai, "_ollama_chat", lambda cfg, messages, tools: {
-        "message": {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "overview", "arguments": {}}}]}})
+    # A model that keeps calling tools is stopped at MAX_STEPS, then asked once more
+    # WITHOUT tools so the user still gets a real summary instead of a canned line.
+    calls = []
+
+    def loop_chat(cfg, messages, tools):
+        calls.append(tools)
+        if tools is None:
+            return {"message": {"role": "assistant", "content": "Summary: checked everything, nothing changed."}}
+        # vary the arguments each step so the repeated-call guard does not fire
+        return {"message": {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "list_cases", "arguments": {"status": "attention", "limit": len(calls) + 1}}}]}}
+
+    monkeypatch.setattr(ai, "_ollama_chat", loop_chat)
     res = client.post("/api/ai/chat", json={"message": "loop forever"}).get_json()
+    assert res["reply"] == "Summary: checked everything, nothing changed."
+    assert len(calls) == ai.MAX_STEPS + 1 and calls[-1] is None and all(c is not None for c in calls[:-1])
+    assert len(res["actions"]) == ai.MAX_STEPS
+
+    # If the no-tools follow-up also fails or comes back empty, fall back to the canned note.
+    def loop_empty(cfg, messages, tools):
+        if tools is None:
+            return {"message": {"role": "assistant", "content": ""}}
+        return {"message": {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "overview", "arguments": {}}}]}}
+
+    monkeypatch.setattr(ai, "_ollama_chat", loop_empty)
+    res = client.post("/api/ai/chat", json={"message": "loop forever again"}).get_json()
     assert "stopped after several tool steps" in res["reply"]
     assert len(res["actions"]) == ai.MAX_STEPS
+
+
+def test_repeated_identical_tool_calls_are_guarded(client, conn, ready_profile, monkeypatch):
+    """A model repeating the exact same call is told to reuse the result, not re-run it."""
+    _configure(client)
+    b, case = sent_case(client, conn, ready_profile)
+    script = [
+        {"message": {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "get_case", "arguments": {"case_id": case["id"]}}},
+            {"function": {"name": "get_case", "arguments": {"case_id": case["id"]}}},
+            {"function": {"name": "set_case_status", "arguments": {"case_id": case["id"], "status": "removed", "note": "dup test"}}},
+            {"function": {"name": "set_case_status", "arguments": {"case_id": case["id"], "status": "removed", "note": "dup test"}}}]}},
+        {"message": {"role": "assistant", "content": "Done once."}},
+    ]
+    calls = []
+    monkeypatch.setattr(ai, "_ollama_chat", lambda cfg, messages, tools: (calls.append(messages) or script[len(calls) - 1]))
+    res = client.post("/api/ai/chat", json={"message": "handle it"}).get_json()
+    assert res["reply"] == "Done once."
+    # 4 calls attempted, second of each pair refused by the guard
+    assert [a["ok"] for a in res["actions"]] == [True, False, True, False]
+    tool_msgs = [m for m in calls[1] if m["role"] == "tool"]
+    assert "already called this tool" in tool_msgs[1]["content"] and "already called this tool" in tool_msgs[3]["content"]
+    # the duplicate set_case_status really ran only once (one note logged, one status event)
+    notes = [m["body"] for m in conn.execute(
+        "SELECT body FROM messages WHERE case_id = ? AND kind = 'note'", (case["id"],)).fetchall()]
+    assert notes.count("dup test") == 1
 
 
 def test_tools_cover_manual_optouts_followups_and_case_context(client, conn, ready_profile, monkeypatch):

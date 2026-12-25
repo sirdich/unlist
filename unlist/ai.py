@@ -20,7 +20,7 @@ from . import cases, db, inbox, mailer
 DEFAULT_BASE_URL = "https://ollama.com"
 DEFAULT_MODEL = "gpt-oss:120b"
 MAX_HISTORY = 20      # previous chat turns sent back to the model
-MAX_STEPS = 10        # tool-calling loop guard
+MAX_STEPS = 30        # tool-calling loop guard (a "review everything" run needs ~10-15)
 
 
 class AIError(RuntimeError):
@@ -432,7 +432,7 @@ How to triage a broker reply (always quote the relevant line in the note you sav
 Rules:
 - Never invent facts, email addresses, URLs, deadlines or legal advice; only use what the tools return.
 - Always pass a short note with set_case_status and mention the broker name and case id in your answer.
-- Look at a case with get_case (or list_attention) before acting on it. When asked to handle everything, work through the clear cases in batches, then summarise what you changed and what still needs the user.
+- Look at a case with get_case (or list_attention) before acting on it. When asked to handle everything, work through the clear cases in batches — issue several read calls (get_case / add_case_note / set_case_status) in parallel in the same step to save steps — then stop calling tools and summarise what you changed and what still needs the user. If there are more items than you can finish in one message, finish the clearest ones and say how many remain rather than calling tools indefinitely. Never call the same tool twice with identical arguments in one turn.
 - You cannot send email, browse websites, click links, or read the user's mailbox. Outgoing mail only happens through queue_followup (which obeys test mode and the daily limit). Never claim otherwise.
 - Be concise: short paragraphs or bullets, plain text or simple markdown. This is a small chat panel.
 """
@@ -491,6 +491,7 @@ def run_agent(conn, message: str, case_id=None) -> dict:
     messages.append({"role": "user", "content": message})
 
     actions: list[dict] = []
+    seen_calls: set[str] = set()
     reply = ""
     for _step in range(MAX_STEPS):
         data = _ollama_chat(cfg, messages, TOOLS)
@@ -511,11 +512,30 @@ def run_agent(conn, message: str, case_id=None) -> dict:
                     args = {}
             else:
                 args = raw_args if isinstance(raw_args, dict) else {}
-            result = execute_tool(conn, name, args)
+            sig = f"{name}:{json.dumps(args, sort_keys=True, ensure_ascii=False)}"
+            if sig in seen_calls:
+                result = {"error": "You already called this tool with exactly these arguments in this turn. "
+                                   "Reuse the earlier result instead of repeating the call — continue with other work or give your final answer now."}
+            else:
+                seen_calls.add(sig)
+                result = execute_tool(conn, name, args)
             actions.append({"tool": name, "args": _args_brief(args), "ok": "error" not in result, "summary": _result_brief(result)})
-            messages.append({"role": "tool", "tool_name": name, "content": json.dumps(result, ensure_ascii=False)[:8000]})
+            tool_msg = {"role": "tool", "tool_name": name, "content": json.dumps(result, ensure_ascii=False)[:8000]}
+            if tc.get("id"):
+                tool_msg["tool_call_id"] = tc["id"]
+            messages.append(tool_msg)
     else:
-        reply = "I stopped after several tool steps without a final answer. Ask me to continue, or narrow the request (for example to one case)."
+        # Tool budget exhausted (the model kept working): ask once more WITHOUT tools so
+        # the user still gets a real summary instead of a canned "I stopped" line.
+        try:
+            nudge = {"role": "user", "content": "You have reached the tool-call limit for this message. Do not call any more tools. "
+                                                 "Summarise briefly what you changed and what still needs the user."}
+            final = _ollama_chat(cfg, messages + [nudge], None)
+            reply = ((final.get("message") or {}).get("content") or "").strip()
+        except Exception:
+            reply = ""
+        if not reply:
+            reply = "I stopped after several tool steps without a final answer. Ask me to continue, or narrow the request (for example to one case)."
 
     if not reply:
         reply = "(The assistant returned an empty answer — try rephrasing.)"
