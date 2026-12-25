@@ -57,6 +57,20 @@ function methodChip(method, hasEmail) {
   const label = m === 'both' ? 'email + form' : (m === 'form' ? 'web form' : 'email');
   return `<span class="chip chip-${m === 'both' ? 'both' : m}">${label}</span>${method === 'form' && !hasEmail ? '' : ''}`;
 }
+function linkLabel(url) {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.replace(/^www\./, '');
+    const path = (u.pathname === '/' ? '' : u.pathname) + (u.search || '');
+    const tail = path.length > 20 ? path.slice(0, 19) + '…' : path;
+    return host + tail;
+  } catch (e) { return url.replace(/^https?:\/\//, '').slice(0, 36); }
+}
+function replyLinks(urls) {
+  // Clickable links found in a broker reply (already http/https-filtered server-side).
+  return (urls || []).map((u) => `<a class="btn sm link-out" href="${esc(u)}" target="_blank" rel="noopener noreferrer" title="${esc(u)}">↗ ${esc(linkLabel(u))}</a>`).join('');
+}
+
 function debounce(fn, ms = 250) {
   let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
 }
@@ -637,6 +651,7 @@ function renderDrawer() {
       <div class="msg-head">${head}</div>
       ${m.subject ? `<div class="small" style="font-weight:600;margin-bottom:4px">${esc(m.subject)}</div>` : ''}
       <div class="msg-body">${esc(m.body)}</div>
+      ${m.direction === 'in' && m.urls && m.urls.length ? `<div class="msg-links">${replyLinks(m.urls)}</div>` : ''}
     </div>`;
   }).join('') || '<p class="hint">No messages yet.</p>';
 
@@ -809,6 +824,7 @@ async function loadReplies() {
             <div class="subline">${esc(m.from_addr || '')} · ${fmtDateTime(m.created_at)} · ${esc(m.subject || '(no subject)')}</div>
           </div>
           <div class="row">
+            ${replyLinks(m.urls)}
             ${m.case_id ? `<button class="btn sm" data-action="open-case" data-id="${m.case_id}">Open case</button>` : `<span class="chip">no matching case</span>`}
             ${m.case_id && !['removed', 'skipped'].includes(m.case_status) ? `<button class="btn sm green" data-action="quick-removed" data-id="${m.case_id}">Mark removed ✓</button>` : ''}
           </div>

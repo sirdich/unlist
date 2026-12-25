@@ -207,6 +207,13 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
         offset = max(0, int(a.get("offset") or 0))
         return jsonify(cases.list_cases(c, status=(a.get("status") or ""), limit=limit, offset=offset))
 
+    def enrich_case(case: dict) -> dict:
+        """Attach extracted links to inbound messages so the UI can render them."""
+        for m in case.get("messages", []):
+            if m.get("direction") == "in":
+                m["urls"] = inbox.extract_urls(m.get("body", ""))
+        return case
+
     @app.get("/api/cases/<int:case_id>")
     def api_case(case_id: int):
         c = conn_()
@@ -218,7 +225,7 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
         preview = letters.render(c, letters.request_key(profile.get("regime", "generic")), broker, profile)
         case["preview"] = preview
         case["regime"] = statutes.regime(profile.get("regime", "generic"))
-        return jsonify(case)
+        return jsonify(enrich_case(case))
 
     @app.post("/api/cases/<int:case_id>/status")
     def api_case_status(case_id: int):
@@ -266,7 +273,8 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
         res = inbox.record_reply(c, case_id=case_id, subject=data.get("subject", ""),
                                  body=data.get("body", ""), from_addr=data.get("from_addr", ""))
         c.commit()
-        return jsonify({"result": res, "case": cases.get_case(c, case_id), "dashboard": cases.dashboard(c)})
+        return jsonify({"result": res, "case": enrich_case(cases.get_case(c, case_id) or {}),
+                        "dashboard": cases.dashboard(c)})
 
     @app.get("/api/cases/<int:case_id>/letter")
     def api_case_letter(case_id: int):
@@ -334,7 +342,12 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
             "SELECT m.*, c.status AS case_status, b.name AS broker_name FROM messages m"
             " LEFT JOIN cases c ON c.id = m.case_id LEFT JOIN brokers b ON b.id = c.broker_id"
             " WHERE m.direction = 'in' ORDER BY m.id DESC LIMIT 200").fetchall()
-        return jsonify({"items": [dict(r) for r in rows]})
+        items = []
+        for r in rows:
+            item = dict(r)
+            item["urls"] = inbox.extract_urls(item.get("body", ""))
+            items.append(item)
+        return jsonify({"items": items})
 
     @app.post("/api/inbox/poll")
     def api_inbox_poll():

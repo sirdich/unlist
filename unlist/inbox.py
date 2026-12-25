@@ -66,6 +66,47 @@ def classify_reply(subject: str, body: str) -> str:
     return "unknown"
 
 
+_URL_RE = re.compile(r"https?://[^\s<>\"'`]+", re.I)
+_TRAILING_PUNCT = ".,;:!?\u2026"
+_CLOSERS = {")": "(", "]": "[", "}": "{", ">": "<"}
+
+
+def extract_urls(text: str, limit: int = 8) -> list[str]:
+    """Return the http(s) links contained in a reply, in order, de-duplicated.
+
+    Reply bodies are untrusted text from brokers. Only http:// and https://
+    URLs are returned (never mailto:, javascript:, data:, …), trailing sentence
+    punctuation and unbalanced closing brackets are stripped, and overly long
+    URLs are dropped. Used by the API to offer clickable links next to a reply.
+    """
+    urls: list[str] = []
+    for raw in _URL_RE.findall(text or ""):
+        url = raw.strip()
+        changed = True
+        while url and changed:
+            changed = False
+            while url and url[-1] in _TRAILING_PUNCT:
+                url = url[:-1]
+                changed = True
+            for close, opener in _CLOSERS.items():
+                if url.endswith(close) and url.count(close) > url.count(opener):
+                    url = url[:-1]
+                    changed = True
+        rest = url.split("://", 1)[1] if "://" in url else ""
+        host = rest.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].split("@")[-1]
+        hostname = host.split(":")[0].lower()
+        if not hostname or ("." not in hostname and hostname != "localhost"):
+            continue
+        if len(url) > 1500:
+            continue
+        if url in urls:
+            continue
+        urls.append(url)
+        if len(urls) >= limit:
+            break
+    return urls
+
+
 def sanitize_reply(body: str, limit: int = 20000) -> str:
     """Drop quoted history and signatures so matching is not fooled by our own words."""
     out = []

@@ -245,6 +245,55 @@ def test_poll_inbox_not_configured_and_login_failure(client, conn, ready_profile
     assert res.status_code == 400 and "IMAP error" in res.get_json()["error"]
 
 
+def test_extract_urls_cleans_and_filters():
+    body = (
+        "Please verify your request by clicking https://example.com/verify?token=abc123. "
+        "More help at <https://help.example.org/faq> or (https://spokeo.example.net/optout). "
+        "Markdown works too: [opt out](https://example.com/optout) and "
+        "a balanced pair https://en.example.org/wiki/Foo_(bar), plus broken https://example.com/a(b)) "
+        "and bare www.example.com/no-scheme, javascript:alert(1), mailto:privacy@example.com, "
+        "http:// no-host. Duplicate: https://example.com/verify?token=abc123"
+    )
+    assert inbox.extract_urls(body) == [
+        "https://example.com/verify?token=abc123",
+        "https://help.example.org/faq",
+        "https://spokeo.example.net/optout",
+        "https://example.com/optout",
+        "https://en.example.org/wiki/Foo_(bar)",
+        "https://example.com/a(b)",
+    ]
+
+
+def test_extract_urls_limits_and_edge_cases():
+    assert inbox.extract_urls("") == [] and inbox.extract_urls(None) == []
+    assert inbox.extract_urls("no links here, just https:// not a url") == []
+    many = " ".join(f"https://site{i}.example.com/path" for i in range(12))
+    urls = inbox.extract_urls(many)
+    assert len(urls) == 8 and urls[0] == "https://site0.example.com/path"
+    assert inbox.extract_urls(many, limit=3) == urls[:3]
+    assert inbox.extract_urls("https://example.com/" + "a" * 1600) == []  # over-long dropped
+    assert inbox.extract_urls("http://localhost:8787/healthz") == ["http://localhost:8787/healthz"]
+
+
+def test_replies_api_and_case_api_include_reply_urls(client, conn, ready_profile):
+    b, case = sent_case(client, conn, ready_profile)
+    client.post(f"/api/cases/{case['id']}/reply", json={
+        "subject": "Action required", "from_addr": b["email"],
+        "body": "Please confirm by clicking https://verify.example.com/confirm?id=42 or visit https://help.example.org/faq."})
+    items = client.get("/api/replies").get_json()["items"]
+    assert items[0]["urls"] == ["https://verify.example.com/confirm?id=42", "https://help.example.org/faq"]
+    # the same reply inside a case carries the same list, so the drawer can show links
+    detail = client.get(f"/api/cases/{case['id']}").get_json()
+    inbound = [m for m in detail["messages"] if m["direction"] == "in"]
+    assert inbound[0]["urls"] == items[0]["urls"]
+    # outbound messages and notes don't carry urls
+    assert all("urls" not in m for m in detail["messages"] if m["direction"] != "in")
+    # a reply without links yields an empty list, not null
+    client.post(f"/api/cases/{case['id']}/reply", json={"subject": "Done", "body": "All removed, no links here."})
+    items = client.get("/api/replies").get_json()["items"]
+    assert items[0]["urls"] == []
+
+
 def test_replies_endpoint_lists_inbound(client, conn, ready_profile):
     b, case = sent_case(client, conn, ready_profile)
     client.post(f"/api/cases/{case['id']}/reply", json={"subject": "Done", "body": "Your data has been deleted.", "from_addr": b["email"]})

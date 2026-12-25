@@ -387,6 +387,12 @@ even without Gmail; egress port 587 blocked on the network (then try 465).
   - `action_needed` → case `action_needed`, follow-up reminder in 3 days
   - `rejected` / `acknowledged` / `unknown` → case `replied` for your review
   - Unmatched mail appears in **Inbox** with no case attached.
+  - **Links in replies** are detected server-side (http/https only, trailing
+    punctuation/brackets stripped, deduplicated) and shown as clickable
+    buttons — with the domain as label — right next to **Open case** in the
+    Inbox, and under the reply in the case drawer. Links open in a new tab
+    with `rel="noopener noreferrer"`; no other URL scheme is ever turned into
+    a link.
 - Treat the classification as a first pass; the reply text and a status
   selector are right there.
 
@@ -425,15 +431,15 @@ are tagged `us`, so a UK user does not get 600 US email requests.
 
 ```bash
 uv pip install -e '.[dev]'
-.venv/bin/python -m pytest        # 73 tests
+.venv/bin/python -m pytest        # 75 tests
 ```
 
-The suite (73 tests) covers seed import and merging, region filtering,
+The suite (75 tests) covers seed import and merging, region filtering,
 profile/regime suggestion, queueing (email + manual), dry-run/test-recipient/
 failure paths, real SMTP delivery through an in-process `aiosmtpd` server, the
 worker thread, follow-ups, deadline/overdue calculation, status changes,
 template rendering and reset, the printable letter, reply classification, IMAP
-polling against a fake IMAP server, secret handling, sending-health reporting,
+polling against a fake IMAP server, reply-link extraction, secret handling, sending-health reporting,
 the daily cap, auto-pause after repeated failures + retry-all, actionable
 Gmail 534 errors, the SMTP probe, draft re-rendering on profile/template
 changes, and the container packaging (entrypoint PUID/PGID behaviour, Dockerfile
@@ -470,7 +476,7 @@ unlist/
   deploy/dockge.env.example   sample .env for the Dockge stack
   deploy/unlist.service
   .github/workflows/docker-publish.yml   tests → multi-arch image → GHCR
-  tests/              73 pytest tests (incl. entrypoint + packaging checks)
+  tests/              75 pytest tests (incl. entrypoint + packaging checks)
   Dockerfile, docker-compose.yml, .dockerignore, Makefile, pyproject.toml
 ```
 
