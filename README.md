@@ -137,8 +137,9 @@ docker run -d --name unlist -p 127.0.0.1:8787:8787 -v unlist-data:/data unlist:0
 ### TrueNAS SCALE (24.10 “Electric Eel” or newer)
 
 TrueNAS 24.10+ runs apps as Docker containers, so unlist installs as a
-**custom app from YAML**. (24.04 “Dragonfish” and older run Kubernetes apps —
-this compose file does not apply there.)
+**custom app from YAML** (option A) or as a **Dockge stack** (option B) if you
+already run Dockge on the NAS. (24.04 “Dragonfish” and older run Kubernetes
+apps — this compose file does not apply there.)
 
 **1. Create a dataset for the database.** For example pool `tank`, dataset
 `apps/unlist` → mount path `/mnt/tank/apps/unlist`. An “Apps”-type dataset is
@@ -159,9 +160,10 @@ starts as root.
 Only `linux/amd64` matters for x86-64 NAS boxes; include `linux/arm64` if you
 also run it on ARM.
 
-**3. Install the app.** **Apps → Discover → ⋮ → Install via YAML**, Application
-Name `unlist`, and paste [`deploy/truenas-compose.yaml`](deploy/truenas-compose.yaml)
-after setting your image, dataset path, timezone and PUID/PGID:
+**3. Install the app — option A: TrueNAS Apps “Install via YAML”.**
+**Apps → Discover → ⋮ → Install via YAML**, Application Name `unlist`, and
+paste [`deploy/truenas-compose.yaml`](deploy/truenas-compose.yaml) after setting
+your image, dataset path, timezone and PUID/PGID:
 
 ```yaml
 services:
@@ -179,6 +181,58 @@ services:
       - PGID=568
 ```
 
+**Option B — Dockge.** If you already run [Dockge](https://github.com/louislam/dockge)
+on TrueNAS (stack directory on a dataset, Docker socket mounted), unlist is a
+normal Dockge stack:
+
+1. Create the data dataset from step 1, e.g. `/mnt/tank/apps/unlist`.
+2. In Dockge click **+** (New Stack), name it `unlist`.
+3. Paste [`deploy/dockge-compose.yaml`](deploy/dockge-compose.yaml) into the
+   Compose editor. Optionally copy [`deploy/dockge.env.example`](deploy/dockge.env.example)
+   into the stack’s `.env` (Dockge’s env editor) and adjust — every variable
+   has a default, so an empty `.env` works too:
+
+   | Variable | Default | Meaning |
+   |---|---|---|
+   | `UNLIST_DATA_PATH` | `/mnt/tank/apps/unlist` | TrueNAS host dataset mounted at `/data` — resolved by the Docker daemon, so use a `/mnt/...` host path, not a path inside the Dockge container |
+   | `TZ` | `UTC` | IANA timezone for displayed dates |
+   | `PUID` / `PGID` | `568` / `568` | owner of `/data` (568 = TrueNAS `apps` user); the entrypoint chowns the dataset, then drops to this uid |
+   | `UNLIST_PORT` | `8787` | published port (the container port stays 8787) |
+   | `UNLIST_BIND_IP` | `0.0.0.0` | `127.0.0.1` or a LAN IP narrows exposure |
+   | `UNLIST_TAG` | `0.1.0` | image tag (`0.1.0`, `0.1`, `latest`, `main`) |
+
+4. **Deploy.** The stack pulls `ghcr.io/sirdich/unlist:${UNLIST_TAG:-0.1.0}`.
+   That GHCR package is **private** unless you changed it, so pick one:
+
+   - **Make the package public (simplest):** GitHub → your avatar → **Packages**
+     → `unlist` → **Package settings** → **Change visibility → Public**. Dockge
+     then pulls without credentials.
+   - **Pull once with a token; Dockge then uses the local image:** create a
+     GitHub PAT with `read:packages` and, on the NAS over SSH, run
+     `echo <TOKEN> | sudo docker login ghcr.io -u sirdich --password-stdin && sudo docker pull ghcr.io/sirdich/unlist:0.1.0`.
+     Docker Compose reuses the image that is already present instead of pulling.
+   - **Build on the NAS with the same tag:** in a checkout of this repo run
+     `sudo docker build -t ghcr.io/sirdich/unlist:0.1.0 .` — no registry needed.
+
+   The stack definition (already in `deploy/dockge-compose.yaml`):
+
+   ```yaml
+   services:
+     unlist:
+       image: ghcr.io/sirdich/unlist:${UNLIST_TAG:-0.1.0}
+       container_name: unlist
+       restart: unless-stopped
+       ports:
+         - "${UNLIST_BIND_IP:-0.0.0.0}:${UNLIST_PORT:-8787}:8787"
+       volumes:
+         - "${UNLIST_DATA_PATH:-/mnt/tank/apps/unlist}:/data"
+       environment:
+         - UNLIST_DATA_DIR=/data
+         - TZ=${TZ:-UTC}
+         - PUID=${PUID:-568}
+         - PGID=${PGID:-568}
+   ```
+
 **4. Open `http://<truenas-ip>:8787`** from your LAN and finish setup: Profile →
 Settings → SMTP + **Diagnose SMTP** → test recipient → turn test mode off.
 
@@ -189,7 +243,9 @@ TrueNAS app such as Nginx Proxy Manager). For remote access prefer
 Tailscale/WireGuard over exposing 8787.
 
 **Updating:** pull/build the new tag, then edit the app YAML in TrueNAS
-(Apps → Installed → unlist) and redeploy; `/data` is untouched.
+(Apps → Installed → unlist) and redeploy; `/data` is untouched. With Dockge:
+change the image tag (or `UNLIST_TAG`), then **Pull** (public package, or
+pre-pulled local image) and **Deploy**.
 
 **Backups:** `/mnt/tank/apps/unlist/unlist.db` is the whole app state — add the
 dataset to a TrueNAS Periodic Snapshot Task, or copy the file while stopped
@@ -204,6 +260,9 @@ dataset to a TrueNAS Periodic Snapshot Task, or copy the file while stopped
 | Port already in use | Change the host side: `- "8087:8787"`. |
 | App reported unhealthy | `sudo docker logs <container>` — the healthcheck hits `/healthz` in the container; common causes are a DB path/permission problem. |
 | Sending does nothing | Expected until SMTP is configured in the app: the dashboard banner and **Sending status** card say why (test mode, paused, auto-paused after failures, daily limit). |
+| Dockge: `pull access denied` / `unauthorized` for `ghcr.io/sirdich/unlist` | The GHCR package is private. Make it public in Package settings, or `docker login ghcr.io` + `docker pull` on the NAS so the image is local, or build locally with the same tag. |
+| Dockge: cannot write `unlist.db` / permission denied | Dataset owner doesn’t match `PUID`/`PGID`. Set them in the stack `.env` (568 = `apps` user) or `chown -R 568:568 /mnt/tank/apps/unlist` over SSH. |
+| Dockge: stack uses the wrong path | Volumes in the compose are TrueNAS host paths (`/mnt/...`), not paths inside the Dockge container. |
 
 ### systemd (user unit)
 
@@ -353,10 +412,10 @@ are tagged `us`, so a UK user does not get 600 US email requests.
 
 ```bash
 uv pip install -e '.[dev]'
-.venv/bin/python -m pytest        # 72 tests
+.venv/bin/python -m pytest        # 73 tests
 ```
 
-The suite (72 tests) covers seed import and merging, region filtering,
+The suite (73 tests) covers seed import and merging, region filtering,
 profile/regime suggestion, queueing (email + manual), dry-run/test-recipient/
 failure paths, real SMTP delivery through an in-process `aiosmtpd` server, the
 worker thread, follow-ups, deadline/overdue calculation, status changes,
@@ -365,7 +424,7 @@ polling against a fake IMAP server, secret handling, sending-health reporting,
 the daily cap, auto-pause after repeated failures + retry-all, actionable
 Gmail 534 errors, the SMTP probe, draft re-rendering on profile/template
 changes, and the container packaging (entrypoint PUID/PGID behaviour, Dockerfile
-contract, compose + TrueNAS YAML shape, GitHub Actions workflow).
+contract, compose + TrueNAS + Dockge YAML shape, GitHub Actions workflow).
 
 **Verified in a browser** (Chrome, desktop + narrow viewport): dashboard,
 broker filters/search/bulk-select/queueing, case drawer (follow-up, preview,
@@ -394,9 +453,11 @@ unlist/
   scripts/build_seed.py
   docker/entrypoint.sh        PUID/PGID chown, then drops privileges
   deploy/truenas-compose.yaml TrueNAS SCALE 24.10+ "Install via YAML" template
+  deploy/dockge-compose.yaml  Dockge stack for TrueNAS (env-var driven)
+  deploy/dockge.env.example   sample .env for the Dockge stack
   deploy/unlist.service
   .github/workflows/docker-publish.yml   tests → multi-arch image → GHCR
-  tests/              72 pytest tests (incl. entrypoint + packaging checks)
+  tests/              73 pytest tests (incl. entrypoint + packaging checks)
   Dockerfile, docker-compose.yml, .dockerignore, Makefile, pyproject.toml
 ```
 

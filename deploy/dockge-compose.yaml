@@ -1,0 +1,32 @@
+# unlist — Dockge stack for TrueNAS SCALE 24.10+ (https://github.com/louislam/dockge)
+#
+# Dockge -> "+" (New Stack) -> Name: unlist -> paste this into the Compose box -> Deploy.
+# Optional: copy deploy/dockge.env.example to the stack's .env (Dockge's env
+# editor) and change the values there instead of editing this file.
+#
+# Defaults assume:
+#   data dataset   /mnt/tank/apps/unlist   (create it on TrueNAS first)
+#   owner          PUID/PGID 568:568       (the TrueNAS "apps" user)
+#
+# All host paths are resolved by the Docker daemon on TrueNAS: use /mnt/...
+# host paths, never paths inside the Dockge container.
+#
+# Image: ghcr.io/sirdich/unlist is a PRIVATE package unless you made it public.
+# See README -> TrueNAS -> Dockge for the three ways to get it (public package,
+# docker login + pull on the NAS, or build locally with the same tag).
+services:
+  unlist:
+    image: ghcr.io/sirdich/unlist:${UNLIST_TAG:-0.1.0}
+    container_name: unlist
+    restart: unless-stopped
+    ports:
+      # Reachable on the LAN by default. Set UNLIST_BIND_IP=127.0.0.1 (or a
+      # single LAN IP) in .env to narrow it; the UI has no login.
+      - "${UNLIST_BIND_IP:-0.0.0.0}:${UNLIST_PORT:-8787}:8787"
+    volumes:
+      - "${UNLIST_DATA_PATH:-/mnt/tank/apps/unlist}:/data"
+    environment:
+      - UNLIST_DATA_DIR=/data
+      - TZ=${TZ:-UTC}
+      - PUID=${PUID:-568}
+      - PGID=${PGID:-568}

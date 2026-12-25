@@ -1,5 +1,6 @@
 """Packaging checks: Dockerfile/compose/TrueNAS YAML shape + entrypoint behaviour."""
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -132,6 +133,57 @@ def test_truenas_compose_is_a_pull_only_custom_app():
     assert svc["ports"] == ["8787:8787"]
     assert svc["restart"] == "unless-stopped"
     assert "Install via YAML" in text
+
+
+def _render_compose(text, env):
+    """Substitute compose ${VAR:-default} expressions the way Compose would."""
+    return re.sub(
+        r"\$\{([A-Z_][A-Z0-9_]*)(?::-([^}]*))?\}",
+        lambda m: env.get(m.group(1), m.group(2) or ""),
+        text,
+    )
+
+
+def _parse_env_example(text):
+    env = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            env[key.strip()] = value.strip()
+    return env
+
+
+def test_dockge_compose_is_valid_for_a_dockge_stack():
+    raw = (ROOT / "deploy" / "dockge-compose.yaml").read_text()
+    body = "\n".join(ln for ln in raw.splitlines() if not ln.lstrip().startswith("#"))
+    refs = set(re.findall(r"\$\{([A-Z_][A-Z0-9_]*)", body))
+    env = _parse_env_example((ROOT / "deploy" / "dockge.env.example").read_text())
+    assert refs <= set(env), f"undocumented compose variables: {sorted(refs - set(env))}"
+    assert set(env) == {"UNLIST_DATA_PATH", "TZ", "PUID", "PGID", "UNLIST_PORT", "UNLIST_BIND_IP", "UNLIST_TAG"}
+
+    # No .env at all: the defaults must still produce a complete, pull-only stack.
+    svc = yaml.safe_load(_render_compose(raw, {}))["services"]["unlist"]
+    assert svc["image"] == "ghcr.io/sirdich/unlist:0.1.0"
+    assert svc["container_name"] == "unlist" and svc["restart"] == "unless-stopped"
+    assert svc["ports"] == ["0.0.0.0:8787:8787"]
+    assert svc["volumes"] == ["/mnt/tank/apps/unlist:/data"]
+    assert svc["environment"] == ["UNLIST_DATA_DIR=/data", "TZ=UTC", "PUID=568", "PGID=568"]
+    assert "build" not in svc
+
+    # The sample .env overrides every knob without changing the stack shape.
+    env.update({"UNLIST_DATA_PATH": "/mnt/vault/apps/unlist", "UNLIST_BIND_IP": "127.0.0.1",
+                "UNLIST_PORT": "8087", "UNLIST_TAG": "latest", "TZ": "Europe/Paris"})
+    svc = yaml.safe_load(_render_compose(raw, env))["services"]["unlist"]
+    assert svc["image"] == "ghcr.io/sirdich/unlist:latest"
+    assert svc["ports"] == ["127.0.0.1:8087:8787"]
+    assert svc["volumes"] == ["/mnt/vault/apps/unlist:/data"]
+    assert "TZ=Europe/Paris" in svc["environment"]
+    # the compose still lives in the deploy/ directory of the repo, and the
+    # README points at both Dockge files
+    readme = (ROOT / "README.md").read_text()
+    assert "deploy/dockge-compose.yaml" in readme and "deploy/dockge.env.example" in readme
+    assert "Option B — Dockge" in readme
 
 
 def test_github_workflow_publishes_multi_arch_image_to_ghcr():
