@@ -217,6 +217,7 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
         for m in case.get("messages", []):
             if m.get("direction") == "in":
                 m["urls"] = inbox.extract_urls(m.get("body", ""))
+                m["links"] = inbox.extract_links(m.get("body", ""))
         return case
 
     @app.get("/api/cases/<int:case_id>")
@@ -351,6 +352,7 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
         for r in rows:
             item = dict(r)
             item["urls"] = inbox.extract_urls(item.get("body", ""))
+            item["links"] = inbox.extract_links(item.get("body", ""))
             items.append(item)
         return jsonify({"items": items})
 

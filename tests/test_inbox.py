@@ -275,23 +275,93 @@ def test_extract_urls_limits_and_edge_cases():
     assert inbox.extract_urls("http://localhost:8787/healthz") == ["http://localhost:8787/healthz"]
 
 
-def test_replies_api_and_case_api_include_reply_urls(client, conn, ready_profile):
+def test_classify_url_names_links_by_what_they_do():
+    cases = [
+        # social profiles
+        ("https://www.facebook.com/acmebroker", "Facebook page", "social"),
+        ("https://twitter.com/acme", "X (Twitter) profile", "social"),
+        ("https://x.com/acme/status/1", "X (Twitter) profile", "social"),
+        ("https://www.linkedin.com/company/acme", "LinkedIn page", "social"),
+        ("https://www.instagram.com/acme", "Instagram profile", "social"),
+        ("https://www.youtube.com/@acme", "YouTube page", "social"),
+        # request / opt-out forms
+        ("https://www.aristotle.com/privacy/delete-my-personal-information/", "Deletion request form", "form"),
+        ("https://broker.example.com/do-not-sell-my-personal-info/", "Do-not-sell request form", "form"),
+        ("https://broker.example.com/ccpa.php", "CCPA/CPRA request form", "form"),
+        ("https://privacy.cision.com/data-subject-request", "Data subject request form", "form"),
+        ("https://datasys.com/privacy/my-privacy-choices", "Privacy choices form", "form"),
+        ("https://connatix.com/optout", "Opt-out / removal form", "form"),
+        ("https://www.audiense.com/legal/privacy-opt-out/", "Opt-out / removal form", "form"),
+        ("https://www.searchpublicrecords.com/help-center/privacy-requests", "Privacy request form", "form"),
+        ("https://www.clearview.ai/privacy-and-requests", "Request form", "form"),
+        ("https://www.aristotle.com/privacy/please-send-me-the-categories-and-my-personal-data/", "Data access request form", "form"),
+        # portals / known vendors
+        ("https://privacyportal.onetrust.com/webform/abc/def", "Privacy request form (OneTrust)", "form"),
+        ("https://submit-irm.trustarc.com/services/validation/abc", "Request confirmation link (TrustArc)", "verify"),
+        ("https://privacy.ca.gov/drop/", "California DROP portal (official)", "form"),
+        ("https://crexi.bigidprivacy.cloud/consumer/#/abc", "Privacy request portal (BigID)", "form"),
+        ("https://portals.dporganizer.com/fa778b0e", "Data request portal (DPOrganizer)", "form"),
+        ("https://tally.so/r/2EZ84A", "Request form (Tally)", "form"),
+        ("https://docs.google.com/forms/d/abc/viewform", "Request form (Google Forms)", "form"),
+        ("https://form.bdo.com/", "Request form", "form"),
+        ("https://preferences.cbinsights.com/", "Privacy preferences portal", "form"),
+        ("https://privacy.adstradata.com/?multibrand-group=belardi-wong", "Privacy request portal", "form"),
+        ("https://optout.networkadvertising.org/", "NAI opt-out page", "form"),
+        ("https://globalprivacycontrol.org", "Global Privacy Control (GPC)", "policy"),
+        # verification links
+        ("https://privacy.cadent.tv/privacy/#/verify-email", "Verification / confirmation link", "verify"),
+        # policies / help / misc
+        ("https://www.buxtonco.com/privacy-policy", "Privacy policy", "policy"),
+        ("https://dbsdata.co.uk/privacy-policy-commercial-relationships", "Privacy policy", "policy"),
+        ("https://www.creditsafe.com/gb/en/legal/transparency-notice/x.html", "Privacy policy", "policy"),
+        ("https://www.audiense.com/legal/privacy/", "Privacy page", "policy"),
+        ("https://help.classmates.com/hc/en-us/articles/123", "Help / FAQ", "help"),
+        ("https://support.google.com/mail/?p=NoSuchUser", "Gmail help (delivery error)", "help"),
+        ("https://www.broker.example.com/contact-us", "Contact page", "contact"),
+        ("https://www.broker.example.com/careers", "Careers page", "website"),
+        ("https://www.broker.example.com/blog/post", "Blog / news", "website"),
+        ("https://www.broker.example.com/terms", "Legal terms", "policy"),
+        ("https://products.office.com/en-us/CMSImages/Office365Logo_Orange.png?version=1", "Image link", "image"),
+        # unknown paths fall back to host/path, bare hosts to the host
+        ("https://www.broker.example.com/some/page", "broker.example.com/some/page", "website"),
+        ("https://broker.example.com/", "broker.example.com", "website"),
+    ]
+    for url, label, kind in cases:
+        got = inbox.classify_url(url)
+        assert (got["label"], got["kind"]) == (label, kind), f"{url}: got {got}"
+
+
+def test_replies_api_and_case_api_include_labelled_links(client, conn, ready_profile):
     b, case = sent_case(client, conn, ready_profile)
     client.post(f"/api/cases/{case['id']}/reply", json={
         "subject": "Action required", "from_addr": b["email"],
-        "body": "Please confirm by clicking https://verify.example.com/confirm?id=42 or visit https://help.example.org/faq."})
+        "body": ("Please submit the deletion form at https://broker.example.com/delete-my-data, "
+                 "read our privacy policy https://broker.example.com/privacy-policy, "
+                 "or click https://verify.example.com/confirm?id=42 to verify. "
+                 "Follow us: https://www.facebook.com/acmebroker")})
     items = client.get("/api/replies").get_json()["items"]
-    assert items[0]["urls"] == ["https://verify.example.com/confirm?id=42", "https://help.example.org/faq"]
-    # the same reply inside a case carries the same list, so the drawer can show links
+    assert items[0]["urls"] == [
+        "https://broker.example.com/delete-my-data",
+        "https://broker.example.com/privacy-policy",
+        "https://verify.example.com/confirm?id=42",
+        "https://www.facebook.com/acmebroker",
+    ]
+    assert items[0]["links"] == [
+        {"url": "https://broker.example.com/delete-my-data", "label": "Deletion request form", "kind": "form"},
+        {"url": "https://broker.example.com/privacy-policy", "label": "Privacy policy", "kind": "policy"},
+        {"url": "https://verify.example.com/confirm?id=42", "label": "Verification / confirmation link", "kind": "verify"},
+        {"url": "https://www.facebook.com/acmebroker", "label": "Facebook page", "kind": "social"},
+    ]
+    # the same labelled links come with the case, so the drawer shows the same buttons
     detail = client.get(f"/api/cases/{case['id']}").get_json()
     inbound = [m for m in detail["messages"] if m["direction"] == "in"]
-    assert inbound[0]["urls"] == items[0]["urls"]
-    # outbound messages and notes don't carry urls
-    assert all("urls" not in m for m in detail["messages"] if m["direction"] != "in")
-    # a reply without links yields an empty list, not null
+    assert inbound[0]["links"] == items[0]["links"]
+    # outbound messages and notes don't carry links
+    assert all("links" not in m for m in detail["messages"] if m["direction"] != "in")
+    # a reply without links yields empty lists, not null
     client.post(f"/api/cases/{case['id']}/reply", json={"subject": "Done", "body": "All removed, no links here."})
     items = client.get("/api/replies").get_json()["items"]
-    assert items[0]["urls"] == []
+    assert items[0]["urls"] == [] and items[0]["links"] == []
 
 
 def test_replies_endpoint_lists_inbound(client, conn, ready_profile):

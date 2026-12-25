@@ -121,8 +121,8 @@ Then:
 ```bash
 docker compose up -d --build        # http://127.0.0.1:8787, data in the unlist-data volume
 # or without compose:
-docker build -t unlist:0.1.3 .
-docker run -d --name unlist -p 127.0.0.1:8787:8787 -v unlist-data:/data unlist:0.1.3
+docker build -t unlist:0.1.4 .
+docker run -d --name unlist -p 127.0.0.1:8787:8787 -v unlist-data:/data unlist:0.1.4
 ```
 
 - The container starts as root only long enough to `chown /data` to **PUID:PGID**
@@ -159,9 +159,9 @@ starts as root.
 
 | Route | How |
 |---|---|
-| **Registry (recommended)** | From any machine with Docker: `docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/sirdich/unlist:0.1.3 --push .` (or `make push`). Or push the repo to GitHub and tag `v0.1.3` — the included workflow `.github/workflows/docker-publish.yml` runs the tests and publishes a multi-arch image to `ghcr.io/<owner>/unlist` (this repo: `ghcr.io/sirdich/unlist`). Make the GHCR package public, or add registry credentials in TrueNAS under **Apps → Settings → Registries** for a private one. |
-| **Build on the NAS over SSH** | Copy/clone the repo onto the NAS and run `sudo docker build -t unlist:0.1.3 .` (the Docker CLI is present on 24.10+ once Apps are enabled). Then use `image: unlist:0.1.3` in the YAML. |
-| **Load a tarball** | `docker save unlist:0.1.3 \| gzip > unlist-0.1.3.tar.gz`, `scp` it to the NAS, `sudo docker load -i unlist-0.1.3.tar.gz`, then use `image: unlist:0.1.3`. |
+| **Registry (recommended)** | From any machine with Docker: `docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/sirdich/unlist:0.1.4 --push .` (or `make push`). Or push the repo to GitHub and tag `v0.1.4` — the included workflow `.github/workflows/docker-publish.yml` runs the tests and publishes a multi-arch image to `ghcr.io/<owner>/unlist` (this repo: `ghcr.io/sirdich/unlist`). Make the GHCR package public, or add registry credentials in TrueNAS under **Apps → Settings → Registries** for a private one. |
+| **Build on the NAS over SSH** | Copy/clone the repo onto the NAS and run `sudo docker build -t unlist:0.1.4 .` (the Docker CLI is present on 24.10+ once Apps are enabled). Then use `image: unlist:0.1.4` in the YAML. |
+| **Load a tarball** | `docker save unlist:0.1.4 \| gzip > unlist-0.1.4.tar.gz`, `scp` it to the NAS, `sudo docker load -i unlist-0.1.4.tar.gz`, then use `image: unlist:0.1.4`. |
 
 Only `linux/amd64` matters for x86-64 NAS boxes; include `linux/arm64` if you
 also run it on ARM.
@@ -174,7 +174,7 @@ your image, dataset path, timezone and PUID/PGID:
 ```yaml
 services:
   unlist:
-    image: ghcr.io/sirdich/unlist:0.1.3
+    image: ghcr.io/sirdich/unlist:0.1.4
     restart: unless-stopped
     ports:
       - "8787:8787"
@@ -205,7 +205,7 @@ normal Dockge stack:
    | `PUID` / `PGID` | `568` / `568` | owner of `/data` (568 = TrueNAS `apps` user); the entrypoint chowns the dataset, then drops to this uid |
    | `UNLIST_PORT` | `8787` | published port (the container port stays 8787) |
    | `UNLIST_BIND_IP` | `0.0.0.0` | `127.0.0.1` or a LAN IP narrows exposure |
-   | `UNLIST_TAG` | `latest` | image tag — `latest` tracks every tested build from `main`; pin a release with `0.1.3` (or `0.1` / `main`) |
+   | `UNLIST_TAG` | `latest` | image tag — `latest` tracks every tested build from `main`; pin a release with `0.1.4` (or `0.1` / `main`) |
    | `OLLAMA_API_KEY` | empty | optional — Ollama Cloud API key for AI help; leave empty to set it in Settings → AI help |
    | `OLLAMA_MODEL` | empty | optional — model for AI help (e.g. `gpt-oss:120b`); empty = default or the value saved in Settings |
 
@@ -278,7 +278,7 @@ Tailscale/WireGuard over exposing 8787.
 **Updating:** pull/build the new tag, then edit the app YAML in TrueNAS
 (Apps → Installed → unlist) and redeploy; `/data` is untouched. With Dockge
 the stack tracks `latest` with `pull_policy: always`, so **Deploy** pulls the
-newest image; to pin a release set `UNLIST_TAG=0.1.3` in the stack’s `.env`
+newest image; to pin a release set `UNLIST_TAG=0.1.4` in the stack’s `.env`
 and **Deploy**. **Restart** alone never pulls.
 
 **Backups:** `/mnt/tank/apps/unlist/unlist.db` is the whole app state — add the
@@ -410,10 +410,15 @@ even without Gmail; egress port 587 blocked on the network (then try 465).
   - Unmatched mail appears in **Inbox** with no case attached.
   - **Links in replies** are detected server-side (http/https only, trailing
     punctuation/brackets stripped, deduplicated) and shown as clickable
-    buttons — with the domain as label — right next to **Open case** in the
-    Inbox, and under the reply in the case drawer. Links open in a new tab
-    with `rel="noopener noreferrer"`; no other URL scheme is ever turned into
-    a link.
+    buttons right next to **Open case** in the Inbox (and under the reply in
+    the case drawer). Each button is **labelled by what the link does** —
+    e.g. *Deletion request form*, *Opt-out / removal form*, *Privacy
+    policy*, *Verification / confirmation link*, *Privacy request form
+    (OneTrust)*, *California DROP portal (official)*, *Facebook page*,
+    *Help / FAQ* — with the full URL in the tooltip; unrecognised links fall
+    back to `host/path`. Links open in a new tab with
+    `rel="noopener noreferrer"`; no other URL scheme is ever turned into a
+    link.
 - Treat the classification as a first pass; the reply text and a status
   selector are right there.
 
@@ -506,15 +511,15 @@ are tagged `us`, so a UK user does not get 600 US email requests.
 
 ```bash
 uv pip install -e '.[dev]'
-.venv/bin/python -m pytest        # 86 tests
+.venv/bin/python -m pytest        # 87 tests
 ```
 
-The suite (86 tests) covers seed import and merging, region filtering,
+The suite (87 tests) covers seed import and merging, region filtering,
 profile/regime suggestion, queueing (email + manual), dry-run/test-recipient/
 failure paths, real SMTP delivery through an in-process `aiosmtpd` server, the
 worker thread, follow-ups, deadline/overdue calculation, status changes,
 template rendering and reset, the printable letter, reply classification, IMAP
-polling against a fake IMAP server, reply-link extraction, secret handling, sending-health reporting,
+polling against a fake IMAP server, reply-link extraction + purpose labels, secret handling, sending-health reporting,
 the daily cap, auto-pause after repeated failures + retry-all, actionable
 Gmail 534 errors, the SMTP probe, draft re-rendering on profile/template
 changes, the AI help agent (Ollama Cloud settings/env fallback, tool-calling
@@ -555,7 +560,7 @@ unlist/
   deploy/dockge.env.example   sample .env for the Dockge stack
   deploy/unlist.service
   .github/workflows/docker-publish.yml   tests → multi-arch image → GHCR
-  tests/              86 pytest tests (incl. AI help, entrypoint + packaging checks)
+  tests/              87 pytest tests (incl. AI help, entrypoint + packaging checks)
   Dockerfile, docker-compose.yml, .dockerignore, Makefile, pyproject.toml
 ```
 

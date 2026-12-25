@@ -107,6 +107,130 @@ def extract_urls(text: str, limit: int = 8) -> list[str]:
     return urls
 
 
+_SOCIAL_HOSTS = (
+    (("facebook.com", "fb.com", "fb.me"), "Facebook page"),
+    (("twitter.com",), "X (Twitter) profile"),
+    (("x.com",), "X (Twitter) profile"),
+    (("t.co",), "X (Twitter) link"),
+    (("linkedin.com",), "LinkedIn page"),
+    (("instagram.com",), "Instagram profile"),
+    (("youtube.com", "youtu.be"), "YouTube page"),
+    (("tiktok.com",), "TikTok profile"),
+    (("pinterest.",), "Pinterest page"),
+    (("reddit.com",), "Reddit page"),
+)
+
+# (host suffix, path prefix, label, kind)
+_SPECIAL_LINKS = (
+    ("privacy.ca.gov", "/drop", "California DROP portal (official)", "form"),
+    ("submit-irm.trustarc.com", "", "Request confirmation link (TrustArc)", "verify"),
+    ("trustarc.com", "", "Privacy request portal (TrustArc)", "form"),
+    ("privacyportal.onetrust.com", "", "Privacy request form (OneTrust)", "form"),
+    ("onetrust.com", "", "Privacy request form (OneTrust)", "form"),
+    ("bigidprivacy.cloud", "", "Privacy request portal (BigID)", "form"),
+    ("dporganizer.com", "", "Data request portal (DPOrganizer)", "form"),
+    ("tally.so", "", "Request form (Tally)", "form"),
+    ("docs.google.com", "/forms", "Request form (Google Forms)", "form"),
+    ("forms.gle", "", "Request form (Google Forms)", "form"),
+    ("typeform.com", "", "Request form (Typeform)", "form"),
+    ("jotform.com", "", "Request form (Jotform)", "form"),
+    ("optout.networkadvertising.org", "", "NAI opt-out page", "form"),
+    ("youradchoices.com", "", "AdChoices opt-out page", "form"),
+    ("aboutads.info", "", "AdChoices opt-out page", "form"),
+    ("globalprivacycontrol.org", "", "Global Privacy Control (GPC)", "policy"),
+    ("optoutprescreen.com", "", "Prescreened credit-offer opt-out (official)", "form"),
+    ("support.google.com", "/mail/", "Gmail help (delivery error)", "help"),
+)
+
+# keyword in path/fragment -> (label, kind); first match wins
+_PATH_RULES = (
+    (("delete", "deletion", "erasure", "erase", "right-to-be-forgotten"), "Deletion request form", "form"),
+    (("do-not-sell", "donotsell", "do_not_sell"), "Do-not-sell request form", "form"),
+    (("my-personal-data", "my-personal-info", "categories-and", "right-to-know", "data-access", "access-request", "access-my"), "Data access request form", "form"),
+    (("ccpa", "cpra"), "CCPA/CPRA request form", "form"),
+    (("gdpr", "dsar", "data-subject", "data_subject", "subject-request"), "Data subject request form", "form"),
+    (("privacy-choices", "privacy_choices", "privacychoices", "privacy-preferences", "privacy_preferences", "your-privacy"), "Privacy choices form", "form"),
+    (("optout", "opt-out", "opt_out", "remove", "removal", "suppress", "unlisted"), "Opt-out / removal form", "form"),
+    (("privacy-request", "privacyrequest", "privacy_request", "rights-request", "consumer-rights", "consumer-privacy", "privacy-rights"), "Privacy request form", "form"),
+    (("verify", "verification", "validation", "confirm"), "Verification / confirmation link", "verify"),
+    (("unsubscribe",), "Unsubscribe page", "form"),
+    (("cookie", "consent"), "Cookie / consent settings", "form"),
+    (("privacy-policy", "privacypolicy", "privacy_policy", "privacy-notice", "privacynotice", "transparency", "datenschutz", "data-privacy", "dataprivacy"), "Privacy policy", "policy"),
+    (("terms", "toc", "impressum", "legal-notice"), "Legal terms", "policy"),
+    (("help", "support", "faq", "knowledge", "/hc/", "/kb/", "customer-service"), "Help / FAQ", "help"),
+    (("contact",), "Contact page", "contact"),
+    (("careers", "jobs"), "Careers page", "website"),
+    (("blog", "news", "press"), "Blog / news", "website"),
+    (("request", "requests"), "Request form", "form"),
+)
+
+_SUBDOMAIN_RULES = (
+    (("form.", "forms."), "Request form", "form"),
+    (("portal.", "privacyportal."), "Privacy request portal", "form"),
+    (("preferences.",), "Privacy preferences portal", "form"),
+    (("optout.", "opt-out.", "suppression."), "Opt-out portal", "form"),
+    (("privacy.", "privacyrequest.", "privacy-request.", "dsr.", "dpo."), "Privacy request portal", "form"),
+)
+
+
+def classify_url(url: str) -> dict:
+    """Give a URL a human label describing what it does (social profile, deletion
+    form, privacy policy, …) so reply links can be shown by purpose, not by domain.
+
+    Heuristics over host + path/fragment; order is specific → generic. Unknown
+    URLs fall back to "host/path". Returns {"url", "label", "kind"}.
+    """
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return {"url": url, "label": url[:40], "kind": "website"}
+    host = (parts.hostname or "").lower()
+    host = host[4:] if host.startswith("www.") else host
+    target = ((parts.path or "") + ("#" + parts.fragment if parts.fragment else "")).lower()
+    query = (parts.query or "").lower()
+
+    def host_matches(suffix: str) -> bool:
+        return host == suffix or host.endswith("." + suffix) if not suffix.endswith(".") else host.startswith(suffix)
+
+    for suffixes, label in _SOCIAL_HOSTS:
+        if any(host_matches(s) for s in suffixes):
+            return {"url": url, "label": label, "kind": "social"}
+
+    for suffix, path_prefix, label, kind in _SPECIAL_LINKS:
+        if host_matches(suffix) and (not path_prefix or target.startswith(path_prefix)):
+            return {"url": url, "label": label, "kind": kind}
+
+    lower_path = (parts.path or "").lower()
+    leaf = lower_path.rsplit("/", 1)[-1]
+    if "." in leaf and leaf.rsplit(".", 1)[-1] in ("png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "bmp"):
+        return {"url": url, "label": "Image link", "kind": "image"}
+
+    blob = f"{target} {query}"
+    for keywords, label, kind in _PATH_RULES:
+        if any(k in blob for k in keywords):
+            return {"url": url, "label": label, "kind": kind}
+
+    for prefixes, label, kind in _SUBDOMAIN_RULES:
+        if host.startswith(prefixes):
+            return {"url": url, "label": label, "kind": kind}
+
+    if "privacy" in blob or "datenschutz" in blob:
+        return {"url": url, "label": "Privacy page", "kind": "policy"}
+
+    path = (parts.path or "").rstrip("/")
+    fallback = host + (path if path and path != "/" else "")
+    if len(fallback) > 42:
+        fallback = fallback[:41] + "…"
+    return {"url": url, "label": fallback or url[:42], "kind": "website"}
+
+
+def extract_links(text: str, limit: int = 8) -> list[dict]:
+    """extract_urls() + classify_url(): [{"url", "label", "kind"}, …] for the UI."""
+    return [classify_url(u) for u in extract_urls(text, limit=limit)]
+
+
 def sanitize_reply(body: str, limit: int = 20000) -> str:
     """Drop quoted history and signatures so matching is not fooled by our own words."""
     out = []

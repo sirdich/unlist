@@ -224,6 +224,7 @@ def _tool_list_attention(conn, args):
             "last_classification": last["classification"] if last else "",
             "last_reply": _short(body, 700),
             "last_reply_urls": inbox.extract_urls(body),
+            "last_reply_links": inbox.extract_links(body),
         })
     todo_rows = conn.execute(
         "SELECT c.id AS case_id, b.name AS broker, b.opt_out_url, b.notes, b.email FROM cases c"
@@ -256,6 +257,7 @@ def _tool_get_case(conn, args):
                 "subject": _short(m.get("subject"), 120),
                 "classification": m.get("classification", ""),
                 "urls": inbox.extract_urls(m.get("body", "")),
+                "links": inbox.extract_links(m.get("body", "")),
                 "body": _short(m.get("body"), 1800),
             })
         elif m["kind"] == "note":
