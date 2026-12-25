@@ -148,8 +148,8 @@ Then:
 ```bash
 docker compose up -d --build        # http://127.0.0.1:8787, data in the unlist-data volume
 # or without compose:
-docker build -t unlist:0.1.8 .
-docker run -d --name unlist -p 127.0.0.1:8787:8787 -v unlist-data:/data unlist:0.1.8
+docker build -t unlist:0.1.9 .
+docker run -d --name unlist -p 127.0.0.1:8787:8787 -v unlist-data:/data unlist:0.1.9
 ```
 
 - The container starts as root only long enough to `chown /data` to **PUID:PGID**
@@ -186,9 +186,9 @@ starts as root.
 
 | Route | How |
 |---|---|
-| **Registry (recommended)** | From any machine with Docker: `docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/sirdich/unlist:0.1.8 --push .` (or `make push`). Or push the repo to GitHub and tag `v0.1.8` — the included workflow `.github/workflows/docker-publish.yml` runs the tests and publishes a multi-arch image to `ghcr.io/<owner>/unlist` (this repo: `ghcr.io/sirdich/unlist`). Make the GHCR package public, or add registry credentials in TrueNAS under **Apps → Settings → Registries** for a private one. |
-| **Build on the NAS over SSH** | Copy/clone the repo onto the NAS and run `sudo docker build -t unlist:0.1.8 .` (the Docker CLI is present on 24.10+ once Apps are enabled). Then use `image: unlist:0.1.8` in the YAML. |
-| **Load a tarball** | `docker save unlist:0.1.8 \| gzip > unlist-0.1.8.tar.gz`, `scp` it to the NAS, `sudo docker load -i unlist-0.1.8.tar.gz`, then use `image: unlist:0.1.8`. |
+| **Registry (recommended)** | From any machine with Docker: `docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/sirdich/unlist:0.1.9 --push .` (or `make push`). Or push the repo to GitHub and tag `v0.1.9` — the included workflow `.github/workflows/docker-publish.yml` runs the tests and publishes a multi-arch image to `ghcr.io/<owner>/unlist` (this repo: `ghcr.io/sirdich/unlist`). Make the GHCR package public, or add registry credentials in TrueNAS under **Apps → Settings → Registries** for a private one. |
+| **Build on the NAS over SSH** | Copy/clone the repo onto the NAS and run `sudo docker build -t unlist:0.1.9 .` (the Docker CLI is present on 24.10+ once Apps are enabled). Then use `image: unlist:0.1.9` in the YAML. |
+| **Load a tarball** | `docker save unlist:0.1.9 \| gzip > unlist-0.1.9.tar.gz`, `scp` it to the NAS, `sudo docker load -i unlist-0.1.9.tar.gz`, then use `image: unlist:0.1.9`. |
 
 Only `linux/amd64` matters for x86-64 NAS boxes; include `linux/arm64` if you
 also run it on ARM.
@@ -201,7 +201,7 @@ your image, dataset path, timezone and PUID/PGID:
 ```yaml
 services:
   unlist:
-    image: ghcr.io/sirdich/unlist:0.1.8
+    image: ghcr.io/sirdich/unlist:0.1.9
     restart: unless-stopped
     ports:
       - "8787:8787"
@@ -232,7 +232,7 @@ normal Dockge stack:
    | `PUID` / `PGID` | `568` / `568` | owner of `/data` (568 = TrueNAS `apps` user); the entrypoint chowns the dataset, then drops to this uid |
    | `UNLIST_PORT` | `8787` | published port (the container port stays 8787) |
    | `UNLIST_BIND_IP` | `0.0.0.0` | `127.0.0.1` or a LAN IP narrows exposure |
-   | `UNLIST_TAG` | `latest` | image tag — `latest` tracks every tested build from `main`; pin a release with `0.1.8` (or `0.1` / `main`) |
+   | `UNLIST_TAG` | `latest` | image tag — `latest` tracks every tested build from `main`; pin a release with `0.1.9` (or `0.1` / `main`) |
    | `OLLAMA_API_KEY` | empty | optional — Ollama Cloud API key for AI help; leave empty to set it in Settings → AI help |
    | `OLLAMA_MODEL` | empty | optional — model for AI help (e.g. `gpt-oss:120b`); empty = default or the value saved in Settings |
 
@@ -305,7 +305,7 @@ Tailscale/WireGuard over exposing 8787.
 **Updating:** pull/build the new tag, then edit the app YAML in TrueNAS
 (Apps → Installed → unlist) and redeploy; `/data` is untouched. With Dockge
 the stack tracks `latest` with `pull_policy: always`, so **Deploy** pulls the
-newest image; to pin a release set `UNLIST_TAG=0.1.8` in the stack’s `.env`
+newest image; to pin a release set `UNLIST_TAG=0.1.9` in the stack’s `.env`
 and **Deploy**. **Restart** alone never pulls.
 
 **Backups:** `/mnt/tank/apps/unlist/unlist.db` is the whole app state — add the
@@ -469,7 +469,7 @@ matches:
 | **Listed — found** | a result matched your name **plus** a strong identifier (street address, postal code or phone) |
 | **Possible match — confirm** | results mention your name with only weak signals (city / state / age) — **you are asked** whether each candidate is you |
 | **Not listed** | the search page says “no results” for your name |
-| **Blocked** | Cloudflare/WAF/geo block or HTTP error — not a finding |
+| **Blocked** | Cloudflare/WAF/geo block or HTTP error — not a finding (a 404 also says the search URL pattern may be out of date) |
 | **Inconclusive** | the page neither shows nor denies a match |
 | **Override** | you chose to send anyway |
 
@@ -499,7 +499,28 @@ Held items appear in the Outbox with the reason and a link to the Scan page;
 emails that were queued before this feature are gated the same way when the
 worker reaches them. API: `GET /api/scan`, `POST /api/scan/run {broker_ids?}`,
 `POST /api/scan/match {broker_id, index, verdict: me|not_me}`,
-`POST /api/scan/override {broker_id}`.
+`POST /api/scan/override {broker_id}`, `POST /api/scan/netcheck`.
+
+### Verification network — what IP do the scans leave from?
+
+The Scan page has a **Verification network** card: it says whether checks go
+through the in-app solver, a configured proxy, or **direct from the container**,
+and a **Test exit IP** button (`POST /api/scan/netcheck`) fetches
+`ipwho.is` through the exact same path as scans/verification and reports the
+exit IP, country, city and ISP. Use it to confirm a VPN is actually carrying
+the traffic:
+
+- running unlist in a VPN sidecar's network namespace (e.g. the Dockge
+  `unlist` + `gluetun` stack with `network_mode: service:gluetun`) shows
+  *via direct* but the **VPN's** IP and country — that is expected and fine;
+- **US exit ✓** → geo-blocks are lifted for the sites that only block by region;
+- **not a US IP** → people-search sites will keep answering *Blocked*;
+- a US **datacenter VPN** range (PIA, NordVPN…) can still be refused by
+  Cloudflare on some sites (observed Dec 2026: ThatsThem became scannable
+  through a US PIA exit while Whitepages, Radaris, TruePeopleSearch, Nuwber and
+  PeopleFinders still returned 403). Rotate the VPN region/server, use a
+  residential proxy, or fall back to the manual Yes / Not me buttons from a
+  browser on the VPN.
 
 ### Privacy health score
 
@@ -564,7 +585,12 @@ WAFs. What we found probing them (Dec 2026):
   defeating bot protection may breach a site's terms — use them only if you
   accept that.
 - The reliable fix is a **US-based egress**: do the manual check in a browser
-  on a US VPN/phone, or give the app a US proxy for its automated checks.
+  on a US VPN/phone, or give the app a US proxy for its automated checks —
+  best as a VPN sidecar sharing the container's network namespace
+  (`network_mode: service:gluetun`) or via `verify_proxy`. Datacenter VPN IPs
+  are themselves often flagged by Cloudflare on the biggest people-search
+  sites, so a VPN gets some sites working rather than all of them; confirm
+  which by pressing **Test exit IP** on the Scan page.
 
 Settings → **Removal verification — network** (environment variables also
 work):

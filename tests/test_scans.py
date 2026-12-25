@@ -1,4 +1,5 @@
 """Data-presence scan: interpretation, pre-send gate, confirm/override, privacy score."""
+import json
 from datetime import date, timedelta
 
 import pytest
@@ -299,3 +300,64 @@ def test_scan_endpoint_validation(client, conn, ready_profile, monkeypatch):
     client.post("/api/scan/run", json={"broker_ids": [eb["id"]]})
     assert client.post("/api/scan/match", json={"broker_id": eb["id"], "index": 0, "verdict": "banana"}).status_code == 400
     assert client.post("/api/scan/match", json={"broker_id": eb["id"], "index": 99, "verdict": "me"}).status_code == 400
+
+
+# ------------------------------------------------- search URL patterns + network
+
+def test_search_urls_use_current_site_patterns():
+    prof = {"full_name": "Jane Doe", "city": "Oakland", "region": "CA"}
+    assert verify.search_url({"website": "https://www.cyberbackgroundchecks.com/"}, prof) == (
+        "https://www.cyberbackgroundchecks.com/people/Jane-Doe")
+    assert verify.search_url({"website": "https://www.searchpeoplefree.com/"}, prof) == (
+        "https://www.searchpeoplefree.com/find/Jane-Doe")
+
+
+def test_scan_404_points_to_a_stale_search_url():
+    res = scans.interpret_scan(404, "<html><body>Not Found</body></html>", PROFILE)
+    assert res["status"] == "blocked"
+    assert "out of date" in res["summary"].lower()
+
+
+def test_net_check_reports_exit_ip_country_and_path(client, conn, monkeypatch):
+    payload = json.dumps({"success": True, "ip": "203.0.113.9", "country": "United States",
+                          "country_code": "US", "city": "Seattle",
+                          "connection": {"isp": "Example VPN"}})
+    seen = {}
+
+    def fake(conn_, url, timeout=20):
+        seen["url"] = url
+        return 200, url, payload
+
+    monkeypatch.setattr(verify, "fetch_page", fake)
+    res = verify.net_check(conn)
+    assert res["ok"] and res["is_us"] and res["ip"] == "203.0.113.9"
+    assert res["country"] == "United States" and res["isp"] == "Example VPN"
+    assert res["via"] == "direct" and res["proxy_set"] is False and res["solver_set"] is False
+    assert seen["url"] == "https://ipwho.is/"
+
+
+def test_net_check_flags_non_us_exit_and_reports_proxy_path(client, conn, monkeypatch):
+    db.set_setting(conn, "verify_proxy", "http://unlist:pw@10.10.10.200:8888")
+    conn.commit()
+    payload = json.dumps({"success": True, "ip": "118.129.234.54", "country": "South Korea",
+                          "country_code": "KR", "connection": {"isp": "LG DACOM"}})
+    monkeypatch.setattr(verify, "fetch_page", lambda c, u, timeout=20: (200, u, payload))
+    res = verify.net_check(conn)
+    assert res["ok"] and not res["is_us"]
+    assert res["via"] == "proxy" and res["proxy_set"] is True
+
+
+def test_net_check_handles_unreachable_lookup(client, conn, monkeypatch):
+    monkeypatch.setattr(verify, "fetch_page", lambda c, u, timeout=20: (0, u, "TimeoutError: timed out"))
+    res = verify.net_check(conn)
+    assert res["ok"] is False and "network check failed" in res["error"].lower()
+
+
+def test_scan_api_exposes_network_and_netcheck(client, conn, ready_profile, monkeypatch):
+    data = client.get("/api/scan").get_json()
+    assert data["network"] == {"via": "direct", "proxy_set": False, "solver_set": False}
+    payload = json.dumps({"success": True, "ip": "203.0.113.9", "country": "United States",
+                          "country_code": "US", "connection": {"isp": "Example VPN"}})
+    monkeypatch.setattr(verify, "fetch_page", lambda c, u, timeout=20: (200, u, payload))
+    res = client.post("/api/scan/netcheck").get_json()
+    assert res["ok"] and res["is_us"] and res["ip"] == "203.0.113.9"

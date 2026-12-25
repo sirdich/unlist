@@ -1,6 +1,6 @@
-IMAGE ?= unlist:0.1.8
+IMAGE ?= unlist:0.1.9
 REGISTRY_IMAGE ?= ghcr.io/sirdich/unlist
-VERSION ?= 0.1.8
+VERSION ?= 0.1.9
 
 .PHONY: test build run push
 

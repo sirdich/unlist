@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1
 # unlist — self-hosted data-broker removal desk
 #
-# Build:  docker build -t unlist:0.1.8 .
-# Run:    docker run -d -p 8787:8787 -v unlist-data:/data unlist:0.1.8
+# Build:  docker build -t unlist:0.1.9 .
+# Run:    docker run -d -p 8787:8787 -v unlist-data:/data unlist:0.1.9
 # TrueNAS SCALE 24.10+: see deploy/truenas-compose.yaml and README → TrueNAS.
 FROM python:3.12-slim-bookworm
 
-ARG UNLIST_VERSION=0.1.8
+ARG UNLIST_VERSION=0.1.9
 LABEL org.opencontainers.image.title="unlist" \
       org.opencontainers.image.description="Self-hosted data-broker removal desk — a local, free alternative to Incogni/DeleteMe" \
       org.opencontainers.image.version="${UNLIST_VERSION}" \

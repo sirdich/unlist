@@ -169,6 +169,8 @@ def interpret_scan(http_status: int, body: str, profile: dict) -> dict:
         return {"status": BLOCKED, "summary": "Could not reach the search page — " + " ".join((body or "network error").split())[:90], "matches": []}
     if http_status in (401, 403, 429):
         return {"status": BLOCKED, "summary": f"The site answered HTTP {http_status} (Cloudflare / WAF / geo block) — use the search link from another connection or set a US proxy.", "matches": []}
+    if http_status in (404, 410):
+        return {"status": BLOCKED, "summary": f"The search page returned HTTP {http_status} — this site's search URL pattern may be out of date; open the search link yourself to check.", "matches": []}
     if http_status != 200:
         return {"status": BLOCKED, "summary": f"The search page returned HTTP {http_status}.", "matches": []}
     low = (body or "").lower()

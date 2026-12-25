@@ -405,11 +405,28 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
             })
         summary = scans.summary(c, profile)
         question_items = [it for it in items if it["scan"] and it["scan"]["status"] == "possible"]
+        net = verify.net_options(c)
         return jsonify({
             "summary": summary, "searchable": items, "questions": question_items,
             "no_lookup": max(0, brokers.broker_count(c) - len(items)),
             "scan_ttl_days": scans.SCAN_TTL_DAYS,
+            "network": {
+                "via": "solver" if net["solver"] else ("proxy" if net["proxy"] else "direct"),
+                "proxy_set": bool(net["proxy"]), "solver_set": bool(net["solver"]),
+            },
         })
+
+    @app.post("/api/scan/netcheck")
+    def api_scan_netcheck():
+        c = conn_()
+        res = verify.net_check(c)
+        if res["ok"]:
+            detail = f"exit IP {res['ip']} ({res['country'] or res['country_code']}) via {res['via']}"
+        else:
+            detail = res["error"]
+        db.add_event(c, "scan", f"Verification network check: {detail}")
+        c.commit()
+        return jsonify(res)
 
     @app.post("/api/scan/run")
     def api_scan_run():

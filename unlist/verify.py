@@ -35,12 +35,12 @@ SEARCH_TEMPLATES: dict[str, str] = {
     "fastpeoplesearch.com": "https://www.fastpeoplesearch.com/results?name={name_dash}&citystatezip={citystate_plus}",
     "truepeoplesearch.com": "https://www.truepeoplesearch.com/results?name={name_dash}&citystatezip={citystate_plus}",
     "thatsthem.com": "https://thatsthem.com/search?name={name_plus}&city={city_plus}&state={state}",
-    "cyberbackgroundchecks.com": "https://www.cyberbackgroundchecks.com/results?name={name_dash}&city={citystate_plus}",
+    "cyberbackgroundchecks.com": "https://www.cyberbackgroundchecks.com/people/{name_dash}",
     "usphonebook.com": "https://www.usphonebook.com/search?name={name_dash}&city={citystate_plus}",
     "nuwber.com": "https://nuwber.com/search?name={name_plus}&location={citystate_plus}",
     "whitepages.com": "https://www.whitepages.com/name/{name_dash}/{city_dash}-{state}",
     "radaris.com": "https://radaris.com/p/{name_dash}/{city_dash}-{state}/",
-    "searchpeoplefree.com": "https://www.searchpeoplefree.com/search?name={name_plus}&city={citystate_plus}",
+    "searchpeoplefree.com": "https://www.searchpeoplefree.com/find/{name_dash}",
     "peoplefinders.com": "https://www.peoplefinders.com/people/{name_dash}/{state}/{city_dash}",
     "ussearch.com": "https://www.ussearch.com/people/{name_dash}/{city_dash}-{state}",
 }
@@ -206,6 +206,47 @@ def fetch_page(conn, url: str, timeout: int = 20) -> tuple[int, str, str]:
     if opts["proxy"]:
         return _fetch(url, timeout=timeout, proxy=opts["proxy"])
     return _fetch(url, timeout=timeout)
+
+
+def net_check(conn, timeout: int = 12) -> dict:
+    """Report the exit IP/country that automated checks actually use.
+
+    Goes through the same path as scan/verification fetches (solver → proxy → direct),
+    so it shows what people-search sites see — e.g. a US VPN sidecar (gluetun) that
+    shares the container's network namespace, or a verify_proxy. Never used for mail.
+    """
+    opts = net_options(conn)
+    via = "solver" if opts["solver"] else ("proxy" if opts["proxy"] else "direct")
+    out = {"ok": False, "ip": "", "country": "", "country_code": "", "city": "", "isp": "",
+           "is_us": False, "via": via, "proxy_set": bool(opts["proxy"]),
+           "solver_set": bool(opts["solver"]), "checked_at": db.now_iso(), "error": ""}
+    status, _url, body = fetch_page(conn, "https://ipwho.is/", timeout=timeout)
+    data = None
+    try:
+        parsed = json.loads(body or "")
+    except (ValueError, TypeError):
+        parsed = None
+    if isinstance(parsed, dict) and parsed.get("ip"):
+        data = parsed
+    elif isinstance(parsed, dict) and parsed.get("success") is False:
+        out["error"] = str(parsed.get("message") or "ipwho.is refused the lookup")
+    if data is None:
+        if not out["error"]:
+            detail = " ".join((body or "no response").split())[:90]
+            out["error"] = f"network check failed (HTTP {status}) — {detail}" if status else f"network check failed — {detail}"
+        return out
+    connection = data.get("connection") if isinstance(data.get("connection"), dict) else {}
+    cc = str(data.get("country_code") or "").upper()
+    out.update({
+        "ok": True,
+        "ip": str(data.get("ip") or ""),
+        "country": str(data.get("country") or ""),
+        "country_code": cc,
+        "city": str(data.get("city") or ""),
+        "isp": str(connection.get("isp") or connection.get("org") or ""),
+        "is_us": cc == "US",
+    })
+    return out
 
 
 def _solver_fetch(solver_url: str, url: str, timeout: int = 70) -> tuple[int, str, str]:

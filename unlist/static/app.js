@@ -960,6 +960,10 @@ function drawScanPage(view) {
   const gradeChip = !hasScore ? 'chip-skipped' : score >= 85 ? 'chip-ok' : score >= 70 ? 'chip-warn' : score >= 50 ? 'chip-warn' : 'chip-crit';
   const qs = data.questions || [];
   const items = data.searchable || [];
+  const net = data.network || {};
+  const netVia = net.via === 'solver' ? 'FlareSolverr (in-app solver setting)'
+    : net.via === 'proxy' ? 'the proxy set in Settings → Removal verification — network'
+    : 'direct from this container (no in-app proxy or solver)';
   let html = `
   <div class="page-head">
     <div>
@@ -996,6 +1000,16 @@ function drawScanPage(view) {
         <div><div class="lbl">Other brokers (no lookup)</div><div class="val">${data.no_lookup || 0}</div></div>
       </div>
     </div>
+  </div>
+  <div class="card mt12">
+    <div class="row between">
+      <div>
+        <h2 style="margin:0">Verification network</h2>
+        <p class="hint" style="margin:4px 0 0">Scans and removal checks leave <strong>${esc(netVia)}</strong>. Test the exit IP to see what people-search sites see — e.g. confirm a VPN sidecar (gluetun) is carrying this container's traffic. A US exit gets past most geo-blocks; anything else will keep answering Blocked.</p>
+      </div>
+      <button class="btn sm" data-action="netcheck">Test exit IP</button>
+    </div>
+    <div id="netcheck-box" class="small mt8"></div>
   </div>`;
 
   if (qs.length) {
@@ -1683,6 +1697,23 @@ document.addEventListener('click', async (e) => {
           try {
             const res = await api('/api/settings/test-email', { method: 'POST' });
             toast(`Test email sent to ${res.to} — check that mailbox`, 'ok');
+          } catch (err) { toast(err.message, 'err'); }
+        });
+        break;
+      }
+      case 'netcheck': {
+        await withBusy(el, async () => {
+          try {
+            const r = await api('/api/scan/netcheck', { method: 'POST' });
+            const box = $('#netcheck-box');
+            if (box) {
+              if (r.ok) {
+                box.innerHTML = `<div class="banner ${r.is_us ? 'info' : 'fail'}" style="margin:0"><span><strong>Exit IP ${esc(r.ip)}</strong> · ${esc(r.country || r.country_code)}${r.city ? ' · ' + esc(r.city) : ''}${r.isp ? ' · ' + esc(r.isp) : ''} — via ${esc(r.via)} · ${r.is_us ? 'US exit ✓' : 'not a US IP: people-search sites will keep answering Blocked'}</span></div>`;
+              } else {
+                box.innerHTML = `<div class="banner fail" style="margin:0"><span>${esc(r.error || 'Network check failed')}</span></div>`;
+              }
+            }
+            toast(r.ok ? `Exit IP ${r.ip} (${r.country || r.country_code})` : (r.error || 'Network check failed'), r.ok && r.is_us ? 'ok' : 'warn');
           } catch (err) { toast(err.message, 'err'); }
         });
         break;
