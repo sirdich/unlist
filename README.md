@@ -142,8 +142,8 @@ Then:
 ```bash
 docker compose up -d --build        # http://127.0.0.1:8787, data in the unlist-data volume
 # or without compose:
-docker build -t unlist:0.1.6 .
-docker run -d --name unlist -p 127.0.0.1:8787:8787 -v unlist-data:/data unlist:0.1.6
+docker build -t unlist:0.1.7 .
+docker run -d --name unlist -p 127.0.0.1:8787:8787 -v unlist-data:/data unlist:0.1.7
 ```
 
 - The container starts as root only long enough to `chown /data` to **PUID:PGID**
@@ -180,9 +180,9 @@ starts as root.
 
 | Route | How |
 |---|---|
-| **Registry (recommended)** | From any machine with Docker: `docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/sirdich/unlist:0.1.6 --push .` (or `make push`). Or push the repo to GitHub and tag `v0.1.6` — the included workflow `.github/workflows/docker-publish.yml` runs the tests and publishes a multi-arch image to `ghcr.io/<owner>/unlist` (this repo: `ghcr.io/sirdich/unlist`). Make the GHCR package public, or add registry credentials in TrueNAS under **Apps → Settings → Registries** for a private one. |
-| **Build on the NAS over SSH** | Copy/clone the repo onto the NAS and run `sudo docker build -t unlist:0.1.6 .` (the Docker CLI is present on 24.10+ once Apps are enabled). Then use `image: unlist:0.1.6` in the YAML. |
-| **Load a tarball** | `docker save unlist:0.1.6 \| gzip > unlist-0.1.6.tar.gz`, `scp` it to the NAS, `sudo docker load -i unlist-0.1.6.tar.gz`, then use `image: unlist:0.1.6`. |
+| **Registry (recommended)** | From any machine with Docker: `docker buildx build --platform linux/amd64,linux/arm64 -t ghcr.io/sirdich/unlist:0.1.7 --push .` (or `make push`). Or push the repo to GitHub and tag `v0.1.7` — the included workflow `.github/workflows/docker-publish.yml` runs the tests and publishes a multi-arch image to `ghcr.io/<owner>/unlist` (this repo: `ghcr.io/sirdich/unlist`). Make the GHCR package public, or add registry credentials in TrueNAS under **Apps → Settings → Registries** for a private one. |
+| **Build on the NAS over SSH** | Copy/clone the repo onto the NAS and run `sudo docker build -t unlist:0.1.7 .` (the Docker CLI is present on 24.10+ once Apps are enabled). Then use `image: unlist:0.1.7` in the YAML. |
+| **Load a tarball** | `docker save unlist:0.1.7 \| gzip > unlist-0.1.7.tar.gz`, `scp` it to the NAS, `sudo docker load -i unlist-0.1.7.tar.gz`, then use `image: unlist:0.1.7`. |
 
 Only `linux/amd64` matters for x86-64 NAS boxes; include `linux/arm64` if you
 also run it on ARM.
@@ -195,7 +195,7 @@ your image, dataset path, timezone and PUID/PGID:
 ```yaml
 services:
   unlist:
-    image: ghcr.io/sirdich/unlist:0.1.6
+    image: ghcr.io/sirdich/unlist:0.1.7
     restart: unless-stopped
     ports:
       - "8787:8787"
@@ -226,7 +226,7 @@ normal Dockge stack:
    | `PUID` / `PGID` | `568` / `568` | owner of `/data` (568 = TrueNAS `apps` user); the entrypoint chowns the dataset, then drops to this uid |
    | `UNLIST_PORT` | `8787` | published port (the container port stays 8787) |
    | `UNLIST_BIND_IP` | `0.0.0.0` | `127.0.0.1` or a LAN IP narrows exposure |
-   | `UNLIST_TAG` | `latest` | image tag — `latest` tracks every tested build from `main`; pin a release with `0.1.6` (or `0.1` / `main`) |
+   | `UNLIST_TAG` | `latest` | image tag — `latest` tracks every tested build from `main`; pin a release with `0.1.7` (or `0.1` / `main`) |
    | `OLLAMA_API_KEY` | empty | optional — Ollama Cloud API key for AI help; leave empty to set it in Settings → AI help |
    | `OLLAMA_MODEL` | empty | optional — model for AI help (e.g. `gpt-oss:120b`); empty = default or the value saved in Settings |
 
@@ -299,7 +299,7 @@ Tailscale/WireGuard over exposing 8787.
 **Updating:** pull/build the new tag, then edit the app YAML in TrueNAS
 (Apps → Installed → unlist) and redeploy; `/data` is untouched. With Dockge
 the stack tracks `latest` with `pull_policy: always`, so **Deploy** pulls the
-newest image; to pin a release set `UNLIST_TAG=0.1.6` in the stack’s `.env`
+newest image; to pin a release set `UNLIST_TAG=0.1.7` in the stack’s `.env`
 and **Deploy**. **Restart** alone never pulls.
 
 **Backups:** `/mnt/tank/apps/unlist/unlist.db` is the whole app state — add the
@@ -471,6 +471,41 @@ checks pending / still listed / checks blocked. API: `POST
 /api/cases/<id>/verify` with `{"mode": "auto" | "absent" | "still_listed"}`;
 `GET /api/cases/<id>` includes `verification`.
 
+### Getting past the Cloudflare blocks
+
+People-search opt-out **and search** pages are protected by Cloudflare / other
+WAFs. What we found probing them (Dec 2026):
+
+- Plain HTTP, a real Chrome TLS/HTTP2 fingerprint (`curl_cffi`) **and** a real
+  Chromium browser from a non-US connection all got **“Sorry, you have been
+  blocked — You are unable to access fastpeoplesearch.com”** (Cloudflare WAF
+  IP/geo rule) on FastPeopleSearch, TruePeopleSearch, ThatsThem and Nuwber,
+  and a JS challenge loop on Whitepages/Radaris — so the block is placed on
+  the **network/region**, not on the user agent.
+- **cloudflared is not a Cloudflare bypass.** It is Cloudflare's own tunnel
+  daemon (expose a local service, or WARP egress): it neither changes your
+  country nor solves challenges, so it cannot help here.
+- Headless-browser solvers (FlareSolverr / Byparr, undetected-chromedriver)
+  can get through pure **JavaScript challenges** (“Just a moment…”) on some
+  sites, but not through IP/geo blocks; they are slow (30–60 s per page), and
+  defeating bot protection may breach a site's terms — use them only if you
+  accept that.
+- The reliable fix is a **US-based egress**: do the manual check in a browser
+  on a US VPN/phone, or give the app a US proxy for its automated checks.
+
+Settings → **Removal verification — network** (environment variables also
+work):
+
+| Setting | Env | What it does |
+|---|---|---|
+| `verify_proxy` | `UNLIST_VERIFY_PROXY` | HTTP/SOCKS proxy applied **only** to automated removal checks (never to mail), e.g. `socks5://user:pass@us-host:1080`. Lets a scheduled check run from a US IP. |
+| `verify_solver_url` | `UNLIST_VERIFY_SOLVER` | FlareSolverr / Byparr base URL (`http://flaresolverr:8191`). When set, checks go through it instead of the built-in fetch. |
+
+The Docker image bundles `curl_cffi` (the `net` extra in `pyproject.toml`), so
+automated checks present a Chrome TLS/HTTP2 fingerprint by default and fall
+back to plain `urllib` if the package is missing. None of this is required for
+the manual “I checked — not listed / Still listed” buttons, which always work.
+
 ## AI help (Ollama Cloud)
 
 An optional in-app assistant on its own **AI help** page (`#/ai`), backed by
@@ -560,10 +595,10 @@ are tagged `us`, so a UK user does not get 600 US email requests.
 
 ```bash
 uv pip install -e '.[dev]'
-.venv/bin/python -m pytest        # 113 tests
+.venv/bin/python -m pytest        # 117 tests
 ```
 
-The suite (113 tests) covers seed import and merging, region filtering,
+The suite (117 tests) covers seed import and merging, region filtering,
 profile/regime suggestion, queueing (email + manual), dry-run/test-recipient/
 failure paths, real SMTP delivery through an in-process `aiosmtpd` server, the
 worker thread, follow-ups, deadline/overdue calculation, status changes,
@@ -572,7 +607,8 @@ polling against a fake IMAP server, reply-link extraction + purpose labels, cura
 the daily cap, auto-pause after repeated failures + retry-all, actionable
 Gmail 534 errors, the SMTP probe, draft re-rendering on profile/template
 changes, removal verification (scheduling on removal, page interpretation,
-automated/manual checks, reopen-on-still-listed, worker hook), the AI help agent (Ollama Cloud settings/env fallback, tool-calling
+automated/manual checks, reopen-on-still-listed, worker hook, proxy/solver
+network options), the AI help agent (Ollama Cloud settings/env fallback, tool-calling
 loop with repeated-call guard and a final no-tools summary, every tool, error
 mapping, history), and the container packaging
 (entrypoint PUID/PGID behaviour, Dockerfile contract, compose + TrueNAS +
@@ -612,7 +648,7 @@ unlist/
   deploy/dockge.env.example   sample .env for the Dockge stack
   deploy/unlist.service
   .github/workflows/docker-publish.yml   tests → multi-arch image → GHCR
-  tests/              113 pytest tests (incl. AI help, verification, entrypoint + packaging checks)
+  tests/              117 pytest tests (incl. AI help, verification, entrypoint + packaging checks)
   Dockerfile, docker-compose.yml, .dockerignore, Makefile, pyproject.toml
 ```
 

@@ -20,6 +20,8 @@ a block is not a finding. Never treat `blocked`/`inconclusive` as removed.
 """
 from __future__ import annotations
 
+import json
+import os
 import re
 import urllib.error
 import urllib.parse
@@ -125,15 +127,59 @@ def _visible_text(html: str) -> str:
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
-def _fetch(url: str, timeout: int = 20) -> tuple[int, str, str]:
-    """GET a search page. Returns (http_status, final_url, body); status 0 on network error."""
+def net_options(conn) -> dict:
+    """Optional network overrides for automated checks (never used for mail).
+
+    verify_proxy       HTTP/SOCKS proxy URL, e.g. a US egress so people-search
+                       sites don't block/geo-block the check. Env: UNLIST_VERIFY_PROXY
+    verify_solver_url  FlareSolverr / Byparr base URL for headless-browser JS
+                       challenges. Env: UNLIST_VERIFY_SOLVER
+    """
+    proxy = db.get_setting(conn, "verify_proxy", "") or os.environ.get("UNLIST_VERIFY_PROXY", "") or ""
+    solver = db.get_setting(conn, "verify_solver_url", "") or os.environ.get("UNLIST_VERIFY_SOLVER", "") or ""
+    return {"proxy": str(proxy).strip(), "solver": str(solver).strip().rstrip("/")}
+
+
+def _fetch(url: str, timeout: int = 20, proxy: str = "") -> tuple[int, str, str]:
+    """GET a search page. Returns (http_status, final_url, body); status 0 on network error.
+
+    Uses curl_cffi with a Chrome TLS/HTTP2 fingerprint when it is installed (the
+    Docker image installs the "net" extra), which gets past Cloudflare's simple
+    bot checks on some sites; otherwise falls back to urllib. `proxy` is an
+    http(s):// or socks5:// URL applied to this request only.
+    """
+    try:
+        from curl_cffi import requests as cffi_requests  # optional dependency ("net" extra)
+    except Exception:
+        cffi_requests = None
+    if cffi_requests is not None:
+        try:
+            kwargs = {
+                "impersonate": "chrome",
+                "timeout": timeout,
+                "allow_redirects": True,
+                "headers": {"Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+                            "Accept-Language": "en-US,en;q=0.8"},
+            }
+            if proxy:
+                kwargs["proxies"] = {"http": proxy, "https": proxy}
+            r = cffi_requests.get(url, **kwargs)
+            return int(r.status_code), str(r.url), (r.text or "")
+        except Exception as exc:
+            return 0, url, f"{type(exc).__name__}: {exc}"
+
     req = urllib.request.Request(url, headers={
         "User-Agent": _UA,
         "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
         "Accept-Language": "en-US,en;q=0.8",
     })
+    if proxy:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+        open_fn = opener.open
+    else:
+        open_fn = urllib.request.urlopen
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_fn(req, timeout=timeout) as resp:
             raw = resp.read(400_000)
             charset = resp.headers.get_content_charset() or "utf-8"
             return resp.status, resp.geturl(), raw.decode(charset, errors="replace")
@@ -145,6 +191,35 @@ def _fetch(url: str, timeout: int = 20) -> tuple[int, str, str]:
         return exc.code, url, body
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         return 0, url, str(exc)
+
+
+def _solver_fetch(solver_url: str, url: str, timeout: int = 70) -> tuple[int, str, str]:
+    """Fetch a page through a FlareSolverr / Byparr instance (real headless browser).
+
+    POST {solver}/v1 {"cmd": "request.get", "url": ..., "maxTimeout": ms}
+    → {"status": "ok", "solution": {"status": 200, "url": ..., "response": html}}.
+    Can get past JavaScript challenges ("Just a moment…") on some sites; it does
+    NOT get past IP/geo WAF blocks ("Sorry, you have been blocked") and each
+    call can take 30-60 s.
+    """
+    payload = {"cmd": "request.get", "url": url, "maxTimeout": timeout * 1000}
+    req = urllib.request.Request(
+        solver_url + "/v1", data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout + 15) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception as exc:
+        return 0, url, f"solver request failed: {type(exc).__name__}: {exc}"
+    if not isinstance(data, dict) or data.get("status") != "ok":
+        message = data.get("message") if isinstance(data, dict) else "invalid solver response"
+        return 0, url, f"solver could not fetch the page: {message}"
+    solution = data.get("solution") or {}
+    try:
+        status = int(solution.get("status") or 0)
+    except (TypeError, ValueError):
+        status = 0
+    return status, str(solution.get("url") or url), str(solution.get("response") or "")
 
 
 def interpret_page(http_status: int, body: str, first: str, last: str) -> tuple[str, str]:
@@ -271,7 +346,13 @@ def check_case(conn, case_id: int, method: str = "automated") -> dict:
         url = broker.get("opt_out_url") or broker.get("website") or broker.get("privacy_url") or ""
     else:
         first, last = _name_parts(profile)
-        http_status, final_url, body = _fetch(url)
+        opts = net_options(conn)
+        if opts["solver"]:
+            http_status, final_url, body = _solver_fetch(opts["solver"], url)
+        elif opts["proxy"]:
+            http_status, final_url, body = _fetch(url, proxy=opts["proxy"])
+        else:
+            http_status, final_url, body = _fetch(url)
         status, note = interpret_page(http_status, body, first, last)
         url = final_url or url
     _store(conn, case_id, status, method, url, note, checked_at=now)

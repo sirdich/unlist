@@ -1,6 +1,6 @@
 [project]
 name = "unlist"
-version = "0.1.6"
+version = "0.1.7"
 description = "Self-hosted data-broker removal desk — a free, local alternative to Incogni / DeleteMe"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -18,6 +18,11 @@ Repository = "https://github.com/sirdich/unlist"
 Issues = "https://github.com/sirdich/unlist/issues"
 
 [project.optional-dependencies]
+# Browser-fingerprint HTTP client used by removal verification (curl_cffi).
+# Optional: the app falls back to urllib when it is not installed.
+net = [
+    "curl_cffi>=0.7",
+]
 dev = [
     "pytest>=8.0",
     "aiosmtpd>=1.4.4",

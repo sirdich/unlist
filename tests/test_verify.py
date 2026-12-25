@@ -1,4 +1,5 @@
 """Removal verification: scheduled re-checks after a removal confirmation."""
+import json
 from datetime import date, timedelta
 
 import pytest
@@ -218,3 +219,100 @@ def test_manual_needed_when_no_template(client, conn, ready_profile):
     assert res["verification"]["status"] == "manual_needed"
     assert res["verification"]["url"]  # falls back to the broker's site/opt-out page
     assert res["case"]["status"] == "removed"
+
+
+# ------------------------------------------------- network options / solvers
+
+def test_verification_network_settings_hidden_and_normalized(client, conn, ready_profile):
+    s = client.put("/api/settings", json={
+        "verify_proxy": "socks5://u:p@us-host:1080", "verify_solver_url": "flaresolverr:8191/"}).get_json()["settings"]
+    assert s["verify_proxy"] == "" and s["verify_proxy_set"] is True  # proxy may hold credentials → hidden
+    assert s["verify_solver_url"] == "http://flaresolverr:8191"
+    assert verify.net_options(conn) == {"proxy": "socks5://u:p@us-host:1080", "solver": "http://flaresolverr:8191"}
+    # a blank proxy field keeps the stored value
+    s = client.put("/api/settings", json={"verify_proxy": ""}).get_json()["settings"]
+    assert db.get_setting(conn, "verify_proxy") == "socks5://u:p@us-host:1080"
+    assert "socks5://u:p" not in json.dumps(client.get("/api/state").get_json())
+
+
+def test_env_fallbacks_for_verify_proxy_and_solver(conn, ready_profile, monkeypatch):
+    monkeypatch.setenv("UNLIST_VERIFY_PROXY", "http://env-proxy:8080")
+    monkeypatch.setenv("UNLIST_VERIFY_SOLVER", "http://byparr:8191/")
+    assert verify.net_options(conn) == {"proxy": "http://env-proxy:8080", "solver": "http://byparr:8191"}
+
+
+def test_solver_fetch_protocol(monkeypatch):
+    captured = {}
+
+    class FakeResp:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def read(self):
+            return self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=0):
+        captured["url"] = req.full_url
+        captured["body"] = json.loads(req.data.decode())
+        captured["timeout"] = timeout
+        return FakeResp(json.dumps({"status": "ok", "solution": {
+            "status": 200, "url": "https://x.test/final",
+            "response": "<html><body>No results found for Jane Doe.</body></html>"}}).encode())
+
+    monkeypatch.setattr(verify.urllib.request, "urlopen", fake_urlopen)
+    status, final, body = verify._solver_fetch("http://flaresolverr:8191", "https://x.test/search?q=Jane")
+    assert captured["url"] == "http://flaresolverr:8191/v1"
+    assert captured["body"] == {"cmd": "request.get", "url": "https://x.test/search?q=Jane", "maxTimeout": 70000}
+    assert status == 200 and final == "https://x.test/final" and "No results" in body
+
+    monkeypatch.setattr(verify.urllib.request, "urlopen", lambda req, timeout=0: FakeResp(
+        json.dumps({"status": "error", "message": "Challenge not solved"}).encode()))
+    status, _, body = verify._solver_fetch("http://flaresolverr:8191", "https://x.test/q")
+    assert status == 0 and "Challenge not solved" in body
+
+    def boom(req, timeout=0):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(verify.urllib.request, "urlopen", boom)
+    status, _, body = verify._solver_fetch("http://flaresolverr:8191", "https://x.test/q")
+    assert status == 0 and "solver request failed" in body
+
+
+def test_check_case_uses_solver_then_proxy(client, conn, ready_profile, monkeypatch):
+    prof = cases.get_profile(conn)
+    brokers = _template_brokers(conn, prof, 2)
+
+    # 1) solver configured → _solver_fetch is used and _fetch is never called
+    client.put("/api/settings", json={"verify_solver_url": "http://flaresolverr:8191", "verify_proxy": ""})
+    case1 = _queue_and_remove(client, conn, brokers[0])
+    monkeypatch.setattr(verify, "_fetch", lambda *a, **k: (_ for _ in ()).throw(AssertionError("_fetch must not be used with a solver")))
+    seen = {}
+
+    def fake_solver(solver, url, timeout=70):
+        seen["solver"] = solver
+        return 200, url, "<html><body>No results found for Jane Doe.</body></html>"
+
+    monkeypatch.setattr(verify, "_solver_fetch", fake_solver)
+    res = client.post(f"/api/cases/{case1}/verify", json={"mode": "auto"}).get_json()
+    assert res["verification"]["status"] == "absent" and seen["solver"] == "http://flaresolverr:8191"
+
+    # 2) no solver, proxy set → _fetch receives the proxy argument
+    client.put("/api/settings", json={"verify_solver_url": "", "verify_proxy": "socks5://u:p@us-host:1080"})
+    case2 = _queue_and_remove(client, conn, brokers[1])
+    seen2 = {}
+
+    def fake_fetch(url, timeout=20, proxy=""):
+        seen2.update({"proxy": proxy, "url": url})
+        return 200, url, ("<html><title>Jane Doe, Oakland</title><body>"
+                          "<div>Jane Doe, 1 A St, Oakland</div><div>Jane Doe, 2 B St, Oakland</div></body></html>")
+
+    monkeypatch.setattr(verify, "_fetch", fake_fetch)
+    res = client.post(f"/api/cases/{case2}/verify", json={"mode": "auto"}).get_json()
+    assert seen2["proxy"] == "socks5://u:p@us-host:1080" and seen2["url"].startswith("https://")
+    assert res["verification"]["status"] == "still_listed"

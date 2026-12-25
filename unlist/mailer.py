@@ -44,9 +44,11 @@ DEFAULT_SETTINGS = {
     "ai_base_url": "https://ollama.com",
     "ai_model": "gpt-oss:120b",
     "verify_delay_days": 7,
+    "verify_proxy": "",
+    "verify_solver_url": "",
 }
 
-SECRET_KEYS = ("smtp_password", "imap_password", "ai_api_key")
+SECRET_KEYS = ("smtp_password", "imap_password", "ai_api_key", "verify_proxy")
 
 
 def ensure_defaults(conn) -> None:
@@ -113,6 +115,12 @@ def save_settings(conn, data: dict) -> dict:
             value = max(1, min(int(value), 100))
         if key == "verify_delay_days":
             value = max(0, min(int(value), 60))
+        if key == "verify_proxy":
+            value = str(value).strip()
+        if key == "verify_solver_url":
+            value = str(value).strip().rstrip("/")
+            if value and not value.startswith(("http://", "https://")):
+                value = "http://" + value
         db.set_setting(conn, key, value)
     return public_settings(conn)
 

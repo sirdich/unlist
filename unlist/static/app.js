@@ -1230,6 +1230,19 @@ function renderSettingsPage(view) {
     </div>
 
     <div class="card">
+      <h2>Removal verification — network (optional)</h2>
+      <div class="form-grid mt12">
+        <label class="field">Verification proxy URL <span class="tip">Optional HTTP/SOCKS proxy used only for automated removal checks (never for mail). People-search sites often block or geo-block the connection (Cloudflare “Sorry, you have been blocked”) — a US-based proxy or VPN egress fixes that; no browser trick can. Env: UNLIST_VERIFY_PROXY.</span>
+          <input name="verify_proxy" class="input" type="password" value="" placeholder="${s.verify_proxy_set ? '•••••••• saved — leave blank to keep' : 'e.g. socks5://user:pass@us-host:1080'}" autocomplete="new-password">
+        </label>
+        <label class="field">FlareSolverr / Byparr URL <span class="tip">Optional headless-browser solver (e.g. http://flaresolverr:8191) for automated checks. It can pass JavaScript challenges (“Just a moment…”), but not IP/geo blocks, and each check can take 30–60 s. Env: UNLIST_VERIFY_SOLVER.</span>
+          <input name="verify_solver_url" class="input" value="${esc(s.verify_solver_url || '')}" placeholder="http://flaresolverr:8191">
+        </label>
+      </div>
+      <p class="hint mt8">Automated checks already impersonate a real Chrome TLS/HTTP2 fingerprint (curl_cffi, bundled in the Docker image) and fall back to plain HTTP. <strong>cloudflared is not a Cloudflare bypass</strong> (it only tunnels traffic to your own services), so it isn't used here.</p>
+    </div>
+
+    <div class="card">
       <h2>SMTP — sending</h2>
       <div class="form-grid mt12">
         <label class="field">Sender name
@@ -1336,6 +1349,7 @@ async function saveSettings(form) {
   data.imap_password = form.querySelector('[name=imap_password]').value;
   data.ai_enabled = form.querySelector('[name=ai_enabled]').checked;
   data.ai_api_key = form.querySelector('[name=ai_api_key]').value;
+  data.verify_proxy = form.querySelector('[name=verify_proxy]').value;
   try {
     const res = await api('/api/settings', { method: 'PUT', body: data });
     S.state.settings = res.settings;
