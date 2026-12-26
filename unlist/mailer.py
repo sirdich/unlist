@@ -8,6 +8,7 @@ import threading
 import time
 import traceback
 import uuid
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
 
@@ -140,6 +141,17 @@ def send_via_smtp(s: dict, to_addr: str, subject: str, body: str) -> str:
     port = int(s.get("smtp_port") or 587)
     security = s.get("smtp_security") or "starttls"
 
+    # "none" is kept only for a plaintext relay that needs no login (e.g. a
+    # local sink or a trusted LAN relay). Credentials are never sent over an
+    # unencrypted connection: with security "none" and a username configured,
+    # sending is refused instead of handing the password to the network in the
+    # clear. Use STARTTLS or SSL/TLS to authenticate.
+    if security not in ("ssl", "starttls") and (s.get("smtp_user") or s.get("smtp_password")):
+        raise RuntimeError(
+            "Refusing to send: SMTP security is set to \"none\" but a username/password is configured, "
+            "which would transmit the password in plaintext. Set Security to STARTTLS or SSL/TLS, "
+            "or clear the username to use an unauthenticated relay.")
+
     msg = EmailMessage()
     msg["From"] = formataddr((s.get("smtp_from_name") or "", from_addr))
     msg["To"] = to_addr
@@ -261,6 +273,12 @@ def probe_smtp(conn) -> dict:
             add("Login", True, "no username configured — skipped")
             out["ok"] = True
             return out
+        if security == "none":
+            # Same rule as send_via_smtp: never transmit credentials in the clear.
+            add("Login", False, "skipped — security is \"none\" (plaintext), AUTH would expose the password")
+            out["error"] = ("A username is configured but Security is \"none\": unlist will not send the "
+                            "password over an unencrypted connection. Set Security to STARTTLS or SSL/TLS.")
+            return out
         token = base64.b64encode(b"\x00" + user.encode() + b"\x00" + password.encode()).decode()
         code, msg = server.docmd("AUTH", "PLAIN " + token)
         reply = _reply_text(msg)
@@ -338,28 +356,43 @@ def process_once(db_file: str | None = None) -> str:
         if row is None:
             return "idle"
         item = dict(row)
-        actual_to, prefix, is_test = effective_recipient(s, item["to_addr"])
+        # Claim the row and COMMIT before touching the network. From here on the
+        # message is 'sending', not 'queued', so a crash or restart can never
+        # pick it up and send the same DSAR twice (stale claims are reconciled
+        # to 'failed' on worker start, never silently resent).
         now = db.now_iso()
         today = db.today_iso()
+        cur = conn.execute(
+            "UPDATE outbox SET status='sending', claimed_at=?, processed_at=? WHERE id=? AND status='queued'",
+            (now, now, item["id"]))
+        conn.commit()
+        if not cur.rowcount:
+            return "idle"
+        actual_to, prefix, is_test = effective_recipient(s, item["to_addr"])
         # Pre-send data-presence gate: request emails to searchable brokers are held
         # when the scan says "possible match, unconfirmed" or "no listing found".
         if item.get("kind") == "request":
+            gate_error = ""
             try:
                 from . import scans as scans_mod
                 gate = scans_mod.pre_send_gate(conn, item["broker_id"], force=False)
-            except Exception:
-                gate = {"allow": True, "status": "", "reason": ""}
+            except Exception as exc:
+                # Fail closed: an error inside the gate must not send ungated.
+                gate_error = f"Pre-send check failed, so the message was not sent: {type(exc).__name__}: {exc}"
+                gate = {"allow": False, "status": "error", "reason": gate_error}
             if not gate["allow"]:
-                conn.execute("UPDATE outbox SET status='held', error=?, processed_at=? WHERE id=?",
-                             (gate["reason"][:500], now, item["id"]))
-                _event(conn, "held", f"{item['to_addr']}: {gate['reason']}", item["case_id"], item["broker_id"])
+                status = "failed" if gate_error else "held"
+                conn.execute("UPDATE outbox SET status=?, error=?, claimed_at='' WHERE id=?",
+                             (status, gate["reason"][:500], item["id"]))
+                _event(conn, "gate_error" if gate_error else "held",
+                       f"{item['to_addr']}: {gate['reason']}", item["case_id"], item["broker_id"])
                 conn.commit()
-                return "held"
+                return status
         try:
             msg_id = send_via_smtp(s, actual_to, prefix + item["subject"], item["body"])
         except Exception as exc:
-            conn.execute("UPDATE outbox SET status='failed', error=?, processed_at=? WHERE id=?",
-                         (str(exc)[:500], now, item["id"]))
+            conn.execute("UPDATE outbox SET status='failed', error=?, claimed_at='' WHERE id=?",
+                         (str(exc)[:500], item["id"]))
             _event(conn, "send_failed", f"{item['to_addr']}: {exc}", item["case_id"], item["broker_id"])
             streak = trailing_failures(conn)
             max_fail = int(s.get("max_consecutive_failures") or 0)
@@ -374,7 +407,7 @@ def process_once(db_file: str | None = None) -> str:
 
         if is_test:
             conn.execute(
-                "UPDATE outbox SET status='test', test_to=?, message_id=?, processed_at=?, error='' WHERE id=?",
+                "UPDATE outbox SET status='test', test_to=?, message_id=?, processed_at=?, error='', claimed_at='' WHERE id=?",
                 (actual_to, msg_id, now, item["id"]))
             _event(conn, "test_sent", f"TEST copy of '{item['subject']}' sent to {actual_to} (not counted as sent to {item['to_addr']})",
                    item["case_id"], item["broker_id"])
@@ -382,7 +415,7 @@ def process_once(db_file: str | None = None) -> str:
             return "test"
 
         conn.execute(
-            "UPDATE outbox SET status='sent', message_id=?, processed_at=?, error='' WHERE id=?",
+            "UPDATE outbox SET status='sent', message_id=?, processed_at=?, error='', claimed_at='' WHERE id=?",
             (msg_id, now, item["id"]))
         case = _case_row(conn, item["case_id"]) if item["case_id"] else None
         if case:
@@ -411,6 +444,38 @@ def process_once(db_file: str | None = None) -> str:
         conn.close()
 
 
+STALE_CLAIM_MINUTES = 15  # a claim older than this survived any possible SMTP timeout (30 s connect + login)
+
+
+def reconcile_sending(conn) -> int:
+    """Settle outbox rows left in 'sending' by a crash or restart.
+
+    A row is claimed as 'sending' before the SMTP call and finalized afterwards,
+    so a stale claim means the process died mid-send. We cannot know whether the
+    server accepted the message, so the row is marked FAILED with an explanation
+    and an event — never silently requeued, which could send the DSAR twice.
+    Safe to call at any time: only claims older than STALE_CLAIM_MINUTES count.
+    """
+    cutoff = _iso_minutes_ago(STALE_CLAIM_MINUTES)
+    rows = conn.execute(
+        "SELECT id, case_id, broker_id, to_addr, claimed_at FROM outbox WHERE status = 'sending'"
+        " AND (claimed_at = '' OR claimed_at < ?)", (cutoff,)).fetchall()
+    for r in rows:
+        conn.execute(
+            "UPDATE outbox SET status='failed', claimed_at='', error=? WHERE id=?",
+            ("Interrupted: the sender stopped while this message was being sent. "
+             "Check whether it arrived before retrying.", r["id"]))
+        _event(conn, "send_interrupted",
+               f"{r['to_addr']}: sender stopped mid-send; marked failed rather than resent automatically",
+               r["case_id"], r["broker_id"])
+    conn.commit()
+    return len(rows)
+
+
+def _iso_minutes_ago(minutes: int) -> str:
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def retry_all_failed(conn) -> int:
     """Requeue every failed message (after fixing SMTP settings)."""
     cur = conn.execute(
@@ -421,19 +486,36 @@ def retry_all_failed(conn) -> int:
     return n
 
 
+CANCELABLE = ("queued", "failed", "test", "held")
+
+
 def cancel_outbox(conn, outbox_id: int) -> dict:
     row = conn.execute("SELECT * FROM outbox WHERE id = ?", (outbox_id,)).fetchone()
     if row is None:
         raise ValueError("outbox item not found")
     item = dict(row)
-    if item["status"] not in ("queued", "failed", "test"):
+    if item["status"] not in CANCELABLE:
         raise ValueError(f"cannot cancel an item that is {item['status']}")
     conn.execute("UPDATE outbox SET status='cancelled', processed_at=? WHERE id=?", (db.now_iso(), outbox_id))
     if item["case_id"]:
         case = conn.execute("SELECT * FROM cases WHERE id = ?", (item["case_id"],)).fetchone()
         if case and not case["sent_at"] and case["status"] in ("queued", "new"):
+            in_flight = conn.execute(
+                "SELECT COUNT(*) AS n FROM outbox WHERE case_id = ? AND status = 'sending'", (case["id"],)).fetchone()["n"]
+            if in_flight:
+                raise ValueError("a message for this case is being sent right now — wait for it to finish")
             # Never sent: drop the case so the broker returns to "not started".
-            conn.execute("DELETE FROM outbox WHERE case_id = ? AND status IN ('queued', 'cancelled', 'failed', 'test')", (case["id"],))
+            # Every non-final outbox row of the case goes with it — a held or
+            # failed draft left behind would be orphaned and could still be
+            # sent later by "retry all failed".
+            leftovers = conn.execute(
+                "SELECT id, kind, status FROM outbox WHERE case_id = ? AND status IN ('queued','held','failed','test')",
+                (case["id"],)).fetchall()
+            for lf in leftovers:
+                _event(conn, "cancelled", f"Removed orphaned {lf['status']} {lf['kind']} draft (outbox #{lf['id']})",
+                       None, item["broker_id"])
+            conn.execute("DELETE FROM outbox WHERE case_id = ? AND status IN ('queued', 'held', 'cancelled', 'failed', 'test')",
+                         (case["id"],))
             conn.execute("DELETE FROM cases WHERE id = ?", (case["id"],))
             _event(conn, "cancelled", f"Removed queued request for {item['to_addr']}", None, item["broker_id"])
             return {"ok": True, "case_deleted": True}
@@ -496,6 +578,12 @@ def start_worker(db_file: str | None = None) -> Worker | None:
     with _worker_lock:
         if _worker is not None and _worker.is_alive():
             return _worker
+        # Settle claims left behind by a previous process before anything new goes out.
+        conn = db.connect(db_file)
+        try:
+            reconcile_sending(conn)
+        finally:
+            conn.close()
         _worker = Worker(db_file)
         _worker.start()
         return _worker

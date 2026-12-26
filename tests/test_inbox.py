@@ -155,13 +155,15 @@ class FakeIMAP:
     messages = {}
     search_result = b""
     fail_login = False
+    # the real exception class, bound before any test stubs unlist.inbox.imaplib.IMAP4
+    IMAP_ERROR = inbox.imaplib.IMAP4.error
 
     def __init__(self, host, port, timeout=30):
         self.host, self.port = host, port
 
     def login(self, user, password):
         if FakeIMAP.fail_login:
-            raise inbox.imaplib.IMAP4.error("authentication failed")
+            raise FakeIMAP.IMAP_ERROR("authentication failed")
         return "OK", [b"logged in"]
 
     def select(self, mailbox, readonly=True):
@@ -369,3 +371,48 @@ def test_replies_endpoint_lists_inbound(client, conn, ready_profile):
     client.post(f"/api/cases/{case['id']}/reply", json={"subject": "Done", "body": "Your data has been deleted.", "from_addr": b["email"]})
     items = client.get("/api/replies").get_json()["items"]
     assert len(items) == 1 and items[0]["classification"] == "removed" and items[0]["broker_name"] == b["name"]
+
+
+# --------------------------------------------------------- STARTTLS fail-closed
+def test_starttls_failure_never_sends_the_password(monkeypatch):
+    attempts = []
+
+    class NoTLS:
+        def __init__(self, host, port, timeout=30):
+            attempts.append("connect")
+        def starttls(self):
+            raise Exception("STARTTLS failed. ")
+        def shutdown(self):
+            pass
+        def login(self, user, password):
+            attempts.append(("login", user, password))
+        def select(self, *a, **k):
+            return "OK", [b"1"]
+        def logout(self):
+            return "BYE", [b""]
+
+    monkeypatch.setattr(inbox.imaplib, "IMAP4", NoTLS)
+    c = db.connect(":memory:")
+    db.init_db(c)
+    db.set_setting(c, "imap_host", "imap.example.com")
+    db.set_setting(c, "imap_port", 143)
+    db.set_setting(c, "imap_user", "jane@example.com")
+    db.set_setting(c, "imap_password", "imap-app-pw")
+    c.commit()
+    with pytest.raises(ValueError, match="STARTTLS"):
+        inbox.poll_inbox(c)
+    assert attempts == ["connect"]  # login() was never reached with the stored password
+    c.close()
+    # the port-993 path is unchanged: implicit TLS is used directly
+    attempts.clear()
+    monkeypatch.setattr(inbox.imaplib, "IMAP4_SSL", FakeIMAP)
+    FakeIMAP.fail_login = False  # an earlier test leaves this set
+    c = db.connect(":memory:")
+    db.init_db(c)
+    for k, v in (("imap_host", "imap.example.com"), ("imap_port", 993), ("imap_user", "jane@example.com"),
+                 ("imap_password", "imap-app-pw")):
+        db.set_setting(c, k, v)
+    c.commit()
+    inbox.poll_inbox(c)
+    assert attempts == []
+    c.close()

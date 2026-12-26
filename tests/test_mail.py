@@ -230,3 +230,89 @@ def test_missing_smtp_config_is_idle(client, conn, ready_profile, db_file):
     assert mailer.process_once(db_file) == "idle"
     err = client.post("/api/settings/test-email")
     assert err.status_code == 400
+
+
+# ------------------------------------------------------------- template safety
+def test_templates_are_sandboxed_against_ssti(conn, ready_profile):
+    from unlist import letters
+    b = spokeo(conn)
+    profile = __import__("unlist.cases", fromlist=["get_profile"]).get_profile(conn)
+    payload = "{{ ''.__class__.__mro__[1].__subclasses__() }}"
+    conn.execute("UPDATE templates SET subject = ?, body = ? WHERE key = 'request_ccpa'", (payload, payload))
+    conn.commit()
+    out = letters.render(conn, "request_ccpa", b, profile)
+    assert out.get("error") and "__subclasses__" not in (out["subject"] + out["body"])
+    assert "security" in out["error"].lower() or "inaccessible" in out["error"].lower() or "unsafe" in out["error"].lower()
+    # a payload that tries to escape via config/global reach is equally refused
+    for key in ("request_us", "request_gdpr", "request_uk", "request_generic", "followup"):
+        conn.execute("UPDATE templates SET subject = '{{ cycler.__init__.__globals__.os.popen(\"id\").read() }}',"
+                     " body = '{{ p.__class__ }}' WHERE key = ?", (key,))
+    conn.commit()
+    for key in ("request_us", "request_gdpr", "request_uk", "request_generic", "followup"):
+        out = letters.render(conn, key, b, profile, case={"sent_at": TODAY, "due_at": TODAY})
+        assert out.get("error"), key
+    # saving through the API is also inert, and the defaults still render identically
+    letters.reset_template(conn, "request_ccpa")
+    conn.commit()
+    out = letters.render(conn, "request_ccpa", b, profile)
+    assert not out.get("error") and "Jane A. Doe" in out["body"] and "Cal. Civ. Code" in out["body"]
+
+
+# --------------------------------------------------------- plaintext + AUTH
+def test_smtp_none_refuses_to_send_credentials_in_the_clear(monkeypatch):
+    calls = []
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=None, context=None):
+            calls.append("connect")
+        def ehlo(self):
+            return 250, b"ok"
+        def starttls(self, context=None):
+            return 220, b"ready"
+        def login(self, u, p):
+            calls.append("login")
+        def send_message(self, m):
+            calls.append("send")
+        def quit(self):
+            pass
+
+    monkeypatch.setattr(mailer.smtplib, "SMTP", FakeSMTP)
+    s = {"smtp_host": "smtp.example.com", "smtp_port": 587, "smtp_security": "none",
+         "smtp_user": "user@example.com", "smtp_password": "secret", "smtp_from_email": "jane@example.com"}
+    with pytest.raises(RuntimeError, match="none"):
+        mailer.send_via_smtp(s, "to@example.com", "s", "b")
+    assert calls == []  # never even connected with credentials in the clear
+    # no credentials → the unauthenticated relay path still works
+    s2 = dict(s, smtp_user="", smtp_password="")
+    mailer.send_via_smtp(s2, "to@example.com", "s", "b")
+    assert "login" not in calls and "send" in calls
+
+
+def test_probe_smtp_none_with_user_does_not_send_auth(client, conn, ready_profile, monkeypatch):
+    docmd_calls = []
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=None, context=None):
+            pass
+        def ehlo(self):
+            return 250, b"ok"
+        def docmd(self, *a):
+            docmd_calls.append(a)
+            return 235, b"ok"
+        def quit(self):
+            pass
+
+    monkeypatch.setattr(mailer.smtplib, "SMTP", FakeSMTP)
+    configure(client, 587, smtp_security="none", smtp_user="user@example.com", smtp_password="app-password-123")
+    res = client.post("/api/settings/probe-smtp").get_json()
+    assert res["ok"] is False and "STARTTLS" in res["error"]
+    assert docmd_calls == []
+    # with TLS configured, AUTH goes through as before
+    configure(client, 587, smtp_security="starttls", smtp_user="user@example.com", smtp_password="app-password-123")
+
+    class TlsSMTP(FakeSMTP):
+        def starttls(self, context=None):
+            return 220, b"ready"
+    monkeypatch.setattr(mailer.smtplib, "SMTP", TlsSMTP)
+    res = client.post("/api/settings/probe-smtp").get_json()
+    assert res["ok"] is True and len(docmd_calls) == 1
