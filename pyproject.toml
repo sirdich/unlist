@@ -42,6 +42,20 @@ packages = ["unlist"]
 [tool.setuptools.package-data]
 unlist = ["templates/*.html", "static/*", "data/seed/*"]
 
+[tool.ruff]
+# Conservative ruleset: pyflakes, pycodestyle errors/warnings, import order,
+# pyupgrade, bugbear. Only owned-by-this-change files are expected to be clean.
+line-length = 120
+target-version = "py311"
+extend-exclude = [".venv", "build", "dist"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = ["E501"]  # long strings (prompts, SQL) are common here; line-length is not a hard gate
+
+[tool.ruff.lint.isort]
+known-first-party = ["unlist"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
