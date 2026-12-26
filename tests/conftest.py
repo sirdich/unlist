@@ -8,6 +8,41 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 os.environ["UNLIST_DISABLE_WORKER"] = "1"
+TEST_TOKEN = "test-api-token-not-secret"
+os.environ["UNLIST_API_TOKEN"] = TEST_TOKEN  # every /api route needs the token; the client fixture sends it
+
+
+class TokenClient:
+    """Flask test client that presents the API token on every request (like app.js).
+
+    Pass headers={...} to override — e.g. a wrong X-Unlist-Token — per call.
+    """
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def _with_token(self, method, url, kwargs):
+        headers = dict(kwargs.pop("headers", None) or {})
+        headers.setdefault("X-Unlist-Token", TEST_TOKEN)
+        return getattr(self._inner, method)(url, headers=headers, **kwargs)
+
+    def get(self, url, **kw):
+        return self._with_token("get", url, kw)
+
+    def post(self, url, **kw):
+        return self._with_token("post", url, kw)
+
+    def put(self, url, **kw):
+        return self._with_token("put", url, kw)
+
+    def delete(self, url, **kw):
+        return self._with_token("delete", url, kw)
+
+    def head(self, url, **kw):
+        return self._with_token("head", url, kw)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
 
 
 @pytest.fixture()
@@ -25,8 +60,14 @@ def app(db_file):
 
 
 @pytest.fixture()
-def client(app):
+def raw_client(app):
+    """Client without the token header (for auth tests)."""
     return app.test_client()
+
+
+@pytest.fixture()
+def client(raw_client):
+    return TokenClient(raw_client)
 
 
 @pytest.fixture()

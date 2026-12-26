@@ -11,10 +11,11 @@ services:
     container_name: unlist
     restart: unless-stopped
     ports:
-      # Bound to loopback only: the UI has no login and holds your profile and
-      # mailbox credentials. To reach it from another machine, change this to
-      # "8787:8787" on a trusted LAN, or front it with an authenticating
-      # reverse proxy (Caddy, nginx + basic auth, Authelia, …).
+      # Bound to loopback only. The /api routes need the token printed once at
+      # startup (docker logs unlist; also in /data/api_token). To reach it from
+      # another machine, publish a single LAN IP ("192.168.1.10:8787:8787") and
+      # add that address to UNLIST_ALLOWED_HOSTS, or front it with an
+      # authenticating reverse proxy (Caddy, nginx + basic auth, Authelia, …).
       - "127.0.0.1:8787:8787"
     volumes:
       - unlist-data:/data
@@ -24,6 +25,8 @@ services:
       PUID: "1000"           # container chowns /data to this uid, then drops to it
       PGID: "1000"
       # UNLIST_DISABLE_WORKER: "1"   # UI only, no sender thread
+      # UNLIST_API_TOKEN: ""   # fixed API token; empty = auto-generated, printed once in the log
+      # UNLIST_ALLOWED_HOSTS: "" # extra Host-header names, comma-separated (DNS-rebinding guard)
 
 volumes:
   unlist-data:

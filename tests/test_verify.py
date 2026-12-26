@@ -1,11 +1,16 @@
 """Removal verification: scheduled re-checks after a removal confirmation."""
+import email
+import io
 import json
+import urllib.error
 from datetime import date, timedelta
 
 import pytest
 
 from unlist import cases, db, inbox, verify
 from unlist.web import create_app
+
+REAL_FETCH = verify._fetch  # the autouse offline fixture stubs verify._fetch; the redirect tests exercise the real one
 
 
 def _template_brokers(conn, profile, n=4):
@@ -316,3 +321,156 @@ def test_check_case_uses_solver_then_proxy(client, conn, ready_profile, monkeypa
     res = client.post(f"/api/cases/{case2}/verify", json={"mode": "auto"}).get_json()
     assert seen2["proxy"] == "socks5://u:p@us-host:1080" and seen2["url"].startswith("https://")
     assert res["verification"]["status"] == "still_listed"
+
+
+# ----------------------------------------------------- redirect / SSRF guards
+
+def _msg(**headers):
+    m = email.message.Message()
+    for k, v in headers.items():
+        m[k] = v
+    return m
+
+
+def test_check_url_blocks_metadata_link_local_private_and_non_http(monkeypatch):
+    for url in ("http://169.254.169.254/latest/meta-data/", "http://100.100.100.200/latest/",
+                "http://metadata.google.internal/computeMetadata/v1/", "http://metadata.goog/x",
+                "http://[fd00:ec2::254]/latest/", "http://[::1]/", "http://127.0.0.1:8787/api/state",
+                "http://10.0.0.5/", "http://192.168.1.10/", "http://172.16.0.1/", "http://0.0.0.0/",
+                "file:///etc/passwd", "gopher://example.com/", "ftp://example.com/", "http:///x"):
+        with pytest.raises(ValueError):
+            verify._check_url(url)
+    # a hostname that resolves to a link-local / metadata address is refused too
+    monkeypatch.setattr(verify, "_resolve_ips", lambda host: ["169.254.169.254"])
+    with pytest.raises(ValueError, match="non-public"):
+        verify._check_url("https://www.fastpeoplesearch.com/results?name=x")
+    with pytest.raises(ValueError, match="metadata"):
+        verify._check_url("https://metadata.google.internal/")
+    # a public host passes
+    monkeypatch.setattr(verify, "_resolve_ips", lambda host: ["93.184.216.34"])
+    assert verify._check_url("https://www.fastpeoplesearch.com/results?name=x") == "www.fastpeoplesearch.com"
+
+
+def _fake_response(status, url, body="", headers=None):
+    class R:
+        def __init__(self):
+            self.status_code = status
+            self.url = url
+            self.status = status
+            self._url = url
+            self.text = body
+            self.headers = _msg(**(headers or {}))
+            self._b = body.encode()
+
+        def read(self, n=-1):
+            b = self._b
+            return b
+        def geturl(self):
+            return self._url
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+    return R()
+
+
+def _install_urllib_routes(monkeypatch, routes):
+    """routes: url -> (status, body, headers). Redirects are raised like urllib does."""
+    calls = []
+
+    class Opener:
+        def open(self, req, timeout=0):
+            url = req.full_url
+            calls.append(url)
+            status, body, headers = routes[url]
+            if status in (301, 302, 303, 307, 308):
+                raise urllib.error.HTTPError(url, status, "redirect", _msg(**headers), io.BytesIO(b""))
+            return _fake_response(status, url, body, headers)
+
+    monkeypatch.setattr(verify.urllib.request, "build_opener", lambda *handlers: Opener())
+    # offline: every name resolves to a public address; literal IPs keep the real check
+    monkeypatch.setattr(verify, "_resolve_ips", lambda host: ["93.184.216.34"] if not host[0].isdigit() and ":" not in host
+                        else ["169.254.169.254"] if host == "metadata.google.internal" else [host])
+    return calls
+
+
+def test_fetch_blocks_redirect_to_cloud_metadata_urllib_path(monkeypatch):
+    calls = _install_urllib_routes(monkeypatch, {
+        "https://search.example/people?q=x": (302, "", {"Location": "http://169.254.169.254/latest/meta-data/"}),
+    })
+    status, final, body = REAL_FETCH("https://search.example/people?q=x")
+    assert status == 0 and "blocked redirect" in body and "169.254.169.254" in body
+    assert calls == ["https://search.example/people?q=x"]  # the metadata URL was never requested
+    for target in ("http://100.100.100.200/", "http://[fd00:ec2::254]/", "http://metadata.google.internal/",
+                   "http://127.0.0.1:8787/api/state", "file:///etc/passwd"):
+        _install_urllib_routes(monkeypatch, {"https://search.example/": (302, "", {"Location": target})})
+        status, _f, body = REAL_FETCH("https://search.example/")
+        assert status == 0 and "blocked" in body, target
+
+
+def test_fetch_follows_safe_redirects_and_caps_hops_urllib_path(monkeypatch):
+    routes = {
+        "https://search.example/a": (301, "", {"Location": "https://www.search.example/b"}),
+        "https://www.search.example/b": (302, "", {"Location": "/c?x=1"}),
+        "https://www.search.example/c?x=1": (200, "<html>results</html>", {}),
+    }
+    calls = _install_urllib_routes(monkeypatch, routes)
+    status, final, body = REAL_FETCH("https://search.example/a")
+    assert (status, final, body) == (200, "https://www.search.example/c?x=1", "<html>results</html>")
+    assert len(calls) == 3
+    # relative Location resolved against the current URL; a loop stops at MAX_REDIRECTS
+    loop = {f"https://h{i}.example/": (302, "", {"Location": f"https://h{i + 1}.example/"}) for i in range(8)}
+    _install_urllib_routes(monkeypatch, loop)
+    status, _f, body = REAL_FETCH("https://h0.example/")
+    assert status == 0 and "too many redirects" in body
+    # a non-redirect error status is returned as before (403 challenge page)
+    _install_urllib_routes(monkeypatch, {"https://search.example/403": (403, "Just a moment...", {})})
+    assert REAL_FETCH("https://search.example/403") == (403, "https://search.example/403", "Just a moment...")
+    # a redirect to a private/link-local host is blocked even mid-chain
+    mid = {"https://a.example/": (302, "", {"Location": "https://b.example/"}),
+          "https://b.example/": (302, "", {"Location": "http://169.254.169.254/creds"})}
+    calls = _install_urllib_routes(monkeypatch, mid)
+    status, _f, body = REAL_FETCH("https://a.example/")
+    assert status == 0 and "blocked redirect" in body and len(calls) == 2
+    # the direct target itself is refused before any request
+    blocked = _install_urllib_routes(monkeypatch, {})
+    monkeypatch.setattr(verify, "_check_url", lambda url: (_ for _ in ()).throw(ValueError("host metadata.google.internal is a metadata address")))
+    assert REAL_FETCH("http://metadata.google.internal/")[2] == "blocked: host metadata.google.internal is a metadata address"
+    assert blocked == []
+
+
+def test_fetch_blocks_metadata_redirect_curl_cffi_path(monkeypatch):
+    """The curl_cffi path (Docker "net" extra) must not follow redirects itself."""
+    import sys
+    import types
+
+    requests = types.ModuleType("curl_cffi.requests")
+    requests.__dict__["__name__"] = "curl_cffi.requests"
+    gets = []
+
+    def fake_get(url, **kwargs):
+        gets.append((url, kwargs))
+        if url == "https://search.example/":
+            return _fake_response(302, url, "", {"Location": "http://169.254.169.254/latest/"})
+        if url == "https://ok.example/":
+            return _fake_response(200, "https://www.ok.example/final", "done", {})
+        raise AssertionError(f"unexpected request {url}")
+
+    requests.get = fake_get
+    monkeypatch.setitem(sys.modules, "curl_cffi", types.ModuleType("curl_cffi"))
+    monkeypatch.setitem(sys.modules, "curl_cffi.requests", requests)
+    monkeypatch.setattr(verify, "_resolve_ips", lambda host: ["93.184.216.34"] if not host[0].isdigit() and ":" not in host else [host.strip("[]")])
+    status, _f, body = REAL_FETCH("https://search.example/")
+    assert status == 0 and "blocked redirect" in body
+    assert [u for u, _k in gets] == ["https://search.example/"]  # never fetched the metadata URL
+    assert gets[0][1]["allow_redirects"] is False  # redirects are validated hop by hop instead
+    status, final, body = REAL_FETCH("https://ok.example/")
+    assert (status, final, body) == (200, "https://www.ok.example/final", "done")
+
+
+def test_initial_url_is_blocked_before_any_request(monkeypatch):
+    for url in ("http://169.254.169.254/", "http://[fd00:ec2::254]/", "http://127.0.0.1:8787/", "file:///etc/passwd"):
+        status, _f, body = REAL_FETCH(url)
+        assert status == 0 and body.startswith("blocked:"), url

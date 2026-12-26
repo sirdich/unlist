@@ -6,6 +6,8 @@
 
 const S = {
   state: null,
+  token: '',
+  onboarding: null,
   route: 'dashboard',
   brokers: { q: '', regime: '', channel: '', category: '', status: '', sort: 'priority',
              limit: 50, offset: 0, items: [], total: 0, total_available: 0, selected: new Set() },
@@ -61,7 +63,8 @@ function classLabel(key) {
 function methodChip(method, hasEmail) {
   const m = method === 'both' ? 'both' : (method || 'email');
   const label = m === 'both' ? 'email + form' : (m === 'form' ? 'web form' : 'email');
-  return `<span class="chip chip-${m === 'both' ? 'both' : m}">${label}</span>${method === 'form' && !hasEmail ? '' : ''}`;
+  const cls = esc(m === 'both' ? 'both' : (m === 'form' ? 'form' : 'email'));
+  return `<span class="chip chip-${cls}">${label}</span>`;
 }
 function linkLabel(url) {
   try {
@@ -95,13 +98,32 @@ function toast(msg, kind = '') {
   setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .3s'; }, kind === 'err' ? 6500 : 3800);
   setTimeout(() => el.remove(), 7200);
 }
+const TOKEN_KEY = 'unlist.apiToken';
+function apiToken() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; } }
+function askApiToken() {
+  const v = window.prompt('unlist API token required. Paste the token printed in the server startup log ' +
+    '(or stored in api_token in the data folder; Settings → API access shows it once you are logged in):', '');
+  if (!v || !v.trim()) return false;
+  try { localStorage.setItem(TOKEN_KEY, v.trim()); } catch (e) { /* private mode: keep for this page only */ S.token = v.trim(); }
+  return true;
+}
 async function api(path, opts = {}) {
   const init = { method: opts.method || 'GET', headers: {} };
   if (opts.body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(opts.body); }
-  const res = await fetch(path, init);
+  let res;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    init.headers['X-Unlist-Token'] = S.token || apiToken();
+    res = await fetch(path, init);
+    if (res.status !== 401 || attempt === 1) break;
+    if (!askApiToken()) break;
+  }
   let data = null;
   try { data = await res.json(); } catch (e) { /* non-JSON */ }
-  if (!res.ok) throw new Error((data && data.error) || `Request failed (${res.status})`);
+  if (!res.ok) {
+    const err = new Error((data && data.error) || `Request failed (${res.status})`);
+    if (res.status === 401) { err.auth = true; try { localStorage.removeItem(TOKEN_KEY); } catch (e) { /* ignore */ } }
+    throw err;
+  }
   return data;
 }
 async function withBusy(el, fn) {
@@ -115,15 +137,25 @@ async function bootstrap() {
   try {
     S.state = await api('/api/state');
     S.brokers.regime = (S.state.profile && S.state.profile.regime) || '';
+    await loadOnboarding();
     updateChrome();
     renderRoute();
   } catch (e) {
-    $('#view').innerHTML = `<div class="card"><h2>Could not load unlist</h2><p class="muted">${esc(e.message)}</p></div>`;
+    $('#view').innerHTML = `<div class="card"><h2>Could not load unlist</h2><p class="muted">${esc(e.message)}</p>${e.auth ? '<p class="hint mt12">The API needs the token printed once in the server startup log (also saved as <code>api_token</code> in the data folder).</p><button class="btn primary mt12" data-action="set-token">Enter API token</button>' : ''}</div>`;
   }
 }
 async function refreshState() {
   S.state = await api('/api/state');
   updateChrome();
+}
+async function loadOnboarding() {
+  try { S.onboarding = await api('/api/onboarding'); } catch (e) { S.onboarding = null; }
+}
+function onboardingHtml() {
+  const ob = S.onboarding;
+  if (!ob || ob.dismissed || ob.done) return '';
+  const steps = (ob.steps || []).map((s) => `<li class="${s.done ? 'done' : ''}">${s.done ? '✓' : '○'} ${esc(s.label)}</li>`).join('');
+  return `<div class="banner info mt12" id="onboarding"><span><strong>Getting started</strong><ul class="onboarding">${steps}</ul></span><span class="grow"></span><a class="btn sm" href="#/settings">Settings</a><button class="btn sm ghost" data-action="onboarding-dismiss">Hide checklist</button></div>`;
 }
 function updateChrome() {
   const st = S.state, d = st.dashboard, s = st.settings;
@@ -282,7 +314,7 @@ function renderDashboard(view) {
       <a class="btn" href="#/brokers">Browse brokers</a>
       <a class="btn" href="#/cases">All cases</a>
     </div>
-  </div>`;
+  </div>${onboardingHtml()}`;
 
   if (!d.profile_ready) {
     html += `<div class="banner info"><span>👤 <strong>Finish setup:</strong> add your name, email and address so requests identify you correctly.</span><span class="grow"></span><a class="btn sm primary" href="#/profile">Open profile</a></div>`;
@@ -508,7 +540,7 @@ function renderBrokerResults() {
   let rows = '';
   for (const x of b.items) {
     const track = x.ca_delete_total
-      ? `<span title="CPPA registry: deletion requests received vs. complied">${x.ca_delete_complied ?? 0}/${x.ca_delete_total} complied</span>${x.ca_delete_median_days != null ? `<div class="subline">median ${Math.round(x.ca_delete_median_days)} days</div>` : ''}`
+      ? `<span title="CPPA registry: deletion requests received vs. complied">${esc(x.ca_delete_complied ?? 0)}/${esc(x.ca_delete_total)}</span>${x.ca_delete_median_days != null ? `<div class="subline">median ${esc(Math.round(x.ca_delete_median_days))} days</div>` : ''}`
       : `<span class="dim">no registry data</span>`;
     const contact = x.email
       ? `<span class="mono">${esc(x.email)}</span>`
@@ -1089,6 +1121,8 @@ async function renderAiPage(view) {
     const cs = await api('/api/cases?limit=200');
     S.ai.cases = cs.items || [];
     if (S.ai.caseId && !S.ai.cases.some((c) => c.id === S.ai.caseId)) S.ai.caseId = null;
+    // a run still in progress from before a reload is resumed once the page is drawn
+    if (!S.ai.busy && sessionStorage.getItem('unlist.aiJob')) setTimeout(aiResume, 0);
   } catch (e) {
     view.innerHTML = `<div class="card"><p class="muted">${esc(e.message)}</p></div>`;
     return;
@@ -1104,9 +1138,12 @@ function drawAiPage(view) {
     if (m.role === 'user') return `<div class="chat-msg user"><div class="chat-who">You</div><div class="chat-body">${aiEscape(m.content)}</div></div>`;
     return `<div class="chat-msg assistant"><div class="chat-who">AI${ai.model ? ' · ' + esc(ai.model) : ''}</div><div class="chat-body">${aiEscape(m.content)}</div></div>`;
   }).join('');
-  const thinking = ai.busy ? `<div class="chat-msg assistant"><div class="chat-who">AI${ai.model ? ' · ' + esc(ai.model) : ''}</div><div class="chat-body muted">Thinking…</div></div>` : '';
+  const thinking = ai.busy ? `<div class="chat-msg assistant"><div class="chat-who">AI${ai.model ? ' · ' + esc(ai.model) : ''}</div><div class="chat-body muted">Working… (the assistant can take a few minutes; you can leave this page)</div></div>` : '';
+  const pending = (ai.lastActions || []).filter((a) => a.confirmation);
   const actions = (ai.lastActions && ai.lastActions.length)
-    ? `<div class="chat-actions"><span class="muted small">Actions taken in the last answer:</span>${ai.lastActions.map((a) => `<span class="chip ${a.ok ? 'chip-ok' : 'chip-rejected'}" title="${esc(a.args || '')}">${a.ok ? '✓' : '✗'} ${esc(a.tool)}</span>`).join('')}</div>`
+    ? `<div class="chat-actions"><span class="muted small">Actions taken in the last answer:</span>${ai.lastActions.map((a) => `<span class="chip ${a.ok ? 'chip-ok' : a.ok === false ? 'chip-rejected' : 'chip-warn'}" title="${esc(a.args || '')}">${a.ok ? '✓' : a.ok === false ? '✗' : '⏳'} ${esc(a.tool)}</span>`).join('')}
+        ${pending.map((a) => `<button class="btn sm green" data-action="ai-confirm" data-token="${esc(a.confirmation)}" data-tool="${esc(a.tool)}" data-case="${esc(String(a.case_id || ''))}" title="${esc(a.summary || '')}">Confirm: ${esc(a.tool)} #${esc(String(a.case_id || ''))}</button>`).join('')}
+        ${pending.length ? '<span class="hint">Nothing was changed yet — these records need your confirmation. Confirm, then the assistant completes the step.</span>' : ''}</div>`
     : '';
   const err = ai.lastError ? `<div class="banner fail mt12"><span>${esc(ai.lastError)}</span></div>` : '';
   const disabled = !ai.configured || ai.busy;
@@ -1146,18 +1183,51 @@ function drawAiPage(view) {
   if (chat) chat.scrollTop = chat.scrollHeight;
 }
 
+async function aiPoll(jobId) {
+  // The agent loop runs as a server-side job (it can take minutes); poll like a status feed.
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 1500));
+    const st = await api('/api/ai/chat/status?job_id=' + encodeURIComponent(jobId));
+    if (st.status === 'running') continue;
+    if (st.status === 'error') { const err = new Error(st.error || 'The assistant run failed'); throw err; }
+    return st;
+  }
+}
+async function aiResume() {
+  // A job left running by a page reload is picked up again.
+  const id = S.ai.jobId || sessionStorage.getItem('unlist.aiJob') || '';
+  if (!id || S.ai.busy) return;
+  S.ai.busy = true; S.ai.jobId = id;
+  drawAiPage($('#view'));
+  try {
+    const fin = await aiPoll(id);
+    if (fin.history) S.ai.messages = fin.history;
+    if (fin.actions) S.ai.lastActions = fin.actions;
+    if (fin.dashboard) { S.state.dashboard = fin.dashboard; await refreshState(); }
+  } catch (e) {
+    if (!/unknown or expired job/.test(e.message || '')) S.ai.lastError = e.message || String(e);
+  } finally {
+    S.ai.busy = false; S.ai.jobId = ''; sessionStorage.removeItem('unlist.aiJob');
+    if (S.route === 'ai') drawAiPage($('#view'));
+  }
+}
 async function aiSend(text) {
   const msg = (text || '').trim();
   if (!msg || S.ai.busy) return;
   if (!S.ai.configured) { toast('Connect Ollama Cloud first: Settings → AI help (API key + model).', 'warn'); return; }
   S.ai.busy = true; S.ai.lastError = ''; S.ai.lastActions = null;
+  sessionStorage.removeItem('unlist.aiJob');
   S.ai.messages.push({ role: 'user', content: msg });
   drawAiPage($('#view'));
   try {
     const res = await api('/api/ai/chat', { method: 'POST', body: { message: msg, case_id: S.ai.caseId || null } });
-    S.ai.messages = res.history || S.ai.messages;
-    S.ai.lastActions = res.actions || [];
-    if (res.dashboard) { S.state.dashboard = res.dashboard; await refreshState(); }
+    S.ai.jobId = res.job_id || '';
+    try { sessionStorage.setItem('unlist.aiJob', S.ai.jobId); } catch (e) { /* ignore */ }
+    const fin = await aiPoll(S.ai.jobId);
+    S.ai.jobId = '';
+    if (fin.history) S.ai.messages = fin.history;
+    if (fin.actions) S.ai.lastActions = fin.actions;
+    if (fin.dashboard) { S.state.dashboard = fin.dashboard; await refreshState(); }
   } catch (e) {
     S.ai.messages.pop();
     S.ai.lastError = e.message || String(e);
@@ -1377,6 +1447,7 @@ function renderSettingsPage(view) {
       <div class="form-grid mt12">
         <label class="field">Verification proxy URL <span class="tip">Optional HTTP/SOCKS proxy used only for automated removal checks (never for mail). People-search sites often block or geo-block the connection (Cloudflare “Sorry, you have been blocked”) — a US-based proxy or VPN egress fixes that; no browser trick can. Env: UNLIST_VERIFY_PROXY.</span>
           <input name="verify_proxy" class="input" type="password" value="" placeholder="${s.verify_proxy_set ? '•••••••• saved — leave blank to keep' : 'e.g. socks5://user:pass@us-host:1080'}" autocomplete="new-password">
+          ${s.verify_proxy_set ? '<button class="btn sm ghost mt8" type="button" data-action="secret-delete" data-key="verify_proxy">Delete saved proxy</button>' : ''}
         </label>
         <label class="field">FlareSolverr / Byparr URL <span class="tip">Optional headless-browser solver (e.g. http://flaresolverr:8191) for automated checks. It can pass JavaScript challenges (“Just a moment…”), but not IP/geo blocks, and each check can take 30–60 s. Env: UNLIST_VERIFY_SOLVER.</span>
           <input name="verify_solver_url" class="input" value="${esc(s.verify_solver_url || '')}" placeholder="http://flaresolverr:8191">
@@ -1415,6 +1486,7 @@ function renderSettingsPage(view) {
         </label>
         <label class="field">Password / app password
           <input name="smtp_password" class="input" type="password" value="" placeholder="${s.smtp_password_set ? '•••••••• saved — leave blank to keep' : 'App password (not your normal password)'}" autocomplete="new-password">
+          ${s.smtp_password_set ? '<button class="btn sm ghost mt8" type="button" data-action="secret-delete" data-key="smtp_password">Delete saved password</button>' : ''}
         </label>
       </div>
       <p class="hint mt8">Gmail rejects your normal account password for SMTP: enable 2-Step Verification, then create a 16-letter <strong>App Password</strong> (Google Account → Security → 2-Step Verification → App passwords) and paste it above. If sending fails, click <strong>Diagnose SMTP</strong> below — it shows the server's exact reply. Fastmail, Proton Bridge, Mailcow, etc. work the same way.</p>
@@ -1435,6 +1507,7 @@ function renderSettingsPage(view) {
         </label>
         <label class="field">Password / app password
           <input name="imap_password" class="input" type="password" value="" placeholder="${s.imap_password_set ? '•••••••• saved — leave blank to keep' : 'App password'}" autocomplete="new-password">
+          ${s.imap_password_set ? '<button class="btn sm ghost mt8" type="button" data-action="secret-delete" data-key="imap_password">Delete saved password</button>' : ''}
         </label>
         <label class="field">Mailbox
           <input name="imap_mailbox" class="input" value="${esc(s.imap_mailbox || 'INBOX')}">
@@ -1451,6 +1524,7 @@ function renderSettingsPage(view) {
         <div class="form-grid">
           <label class="field">Ollama Cloud API key <span class="tip">Create one at ollama.com → API keys. Stored locally like the SMTP password; the environment variables OLLAMA_API_KEY / OLLAMA_MODEL / OLLAMA_BASE_URL also work (values saved here win).</span>
             <input name="ai_api_key" class="input" type="password" value="" placeholder="${s.ai_api_key_set ? '•••••••• saved — leave blank to keep' : 'Ollama Cloud API key'}" autocomplete="new-password">
+            ${s.ai_api_key_set ? '<button class="btn sm ghost mt8" type="button" data-action="secret-delete" data-key="ai_api_key">Delete saved API key</button>' : ''}
           </label>
           <label class="field">Base URL <span class="tip">Ollama Cloud's hosted API (it serves /api/chat and /api/tags).</span>
             <input name="ai_base_url" class="input" value="${esc(s.ai_base_url || 'https://ollama.com')}">
@@ -1480,7 +1554,16 @@ function renderSettingsPage(view) {
       <button class="btn" type="button" data-action="test-email">Send test email</button>
       <span class="hint">Diagnose checks connect → EHLO → STARTTLS → login and shows the server's reply. Passwords are never shown again after saving.</span>
     </div>
-  </form>`;
+  </form>
+  <div class="card">
+    <h2>API access</h2>
+    <p class="hint">Every request to this app's API must carry the token below (the UI stores it in this browser). It was printed once in the server startup log and is kept in <code>api_token</code> (0600) in the data folder, or set with <code>UNLIST_API_TOKEN</code>. Show it only on a screen you trust — anyone with it can change your settings.</p>
+    <pre class="block" id="api-token-box">loading…</pre>
+  </div>`;
+  api('/api/token').then((r) => {
+    const box = $('#api-token-box');
+    if (box) box.textContent = r.token + '   (file: ' + r.token_file + ')';
+  }).catch(() => {});
 }
 
 async function saveSettings(form) {
@@ -1807,6 +1890,33 @@ document.addEventListener('click', async (e) => {
       case 'ask-ai': {
         S.ai.caseId = Number(id); closeDrawer();
         if (location.hash === '#/ai') renderRoute(); else location.hash = '#/ai';
+        break;
+      }
+      case 'set-token': { if (askApiToken()) bootstrap(); break; }
+      case 'onboarding-dismiss': {
+        try { await api('/api/onboarding/dismiss', { method: 'POST' }); if (S.onboarding) S.onboarding.dismissed = true; renderRoute(); } catch (err) { toast(err.message, 'err'); }
+        break;
+      }
+      case 'secret-delete': {
+        const key = el.dataset.key;
+        if (!confirm(`Delete the saved ${key.replace(/_/g, ' ')} from this server? (Blank in the form keeps it.)`)) break;
+        await withBusy(el, async () => {
+          try {
+            const res = await api('/api/settings', { method: 'PUT', body: { [key]: null } });
+            S.state.settings = res.settings; S.state = await api('/api/state'); updateChrome(); renderRoute();
+            toast('Saved secret deleted', 'ok');
+          } catch (err) { toast(err.message, 'err'); }
+        });
+        break;
+      }
+      case 'ai-confirm': {
+        await withBusy(el, async () => {
+          try {
+            const r = await api('/api/ai/confirm', { method: 'POST', body: { confirmation: el.dataset.token } });
+            toast('Confirmed — asking the assistant to complete it', 'ok');
+            await aiSend(`The user confirmed the pending ${r.tool} for case #${r.case_id} in the app (confirmation ${r.confirmation}). Complete that one recorded step now.`);
+          } catch (err) { toast(err.message, 'err'); }
+        });
         break;
       }
       case 'ai-clear': {

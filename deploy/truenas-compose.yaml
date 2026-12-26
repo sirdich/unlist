@@ -12,15 +12,19 @@
 #    that user. TrueNAS's built-in "apps" account is 568:568 — the default
 #    below matches an Apps-type dataset. Set PUID/PGID to your dataset owner
 #    if you changed it.
-#  - The UI has no authentication. Only publish the port on your LAN (or put
-#    an authenticating reverse proxy in front of it); do not port-forward it.
+#  - The API requires a token (printed once in the container log, also in
+#    /data/api_token) and the port is published on loopback only. To use it from
+#    another machine, change the port mapping to "<LAN IP>:8787:8787" and add the
+#    same address to UNLIST_ALLOWED_HOSTS below.
+#  - Do NOT port-forward it; put an authenticating reverse proxy in front for
+#    anything beyond your LAN.
 #  - Do NOT add `build:` here: TrueNAS custom apps only pull images.
 services:
   unlist:
     image: ghcr.io/sirdich/unlist:0.1.9
     restart: unless-stopped
     ports:
-      - "8787:8787"
+      - "127.0.0.1:8787:8787"
     volumes:
       - /mnt/tank/apps/unlist:/data
     environment:
@@ -28,3 +32,6 @@ services:
       - TZ=America/Los_Angeles
       - PUID=568
       - PGID=568
+      # Comma-separated hostnames accepted in the Host header when you browse via
+      # a LAN IP / proxy name, e.g. "UNLIST_ALLOWED_HOSTS=192.168.1.10".
+      - UNLIST_ALLOWED_HOSTS=

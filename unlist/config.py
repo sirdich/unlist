@@ -38,3 +38,48 @@ def port() -> int:
 
 def workers_enabled() -> bool:
     return os.environ.get("UNLIST_DISABLE_WORKER", "") not in ("1", "true", "yes")
+
+
+# ------------------------------------------------------------------ API access
+TOKEN_FILE = "api_token"
+TOKEN_HEADER = "X-Unlist-Token"
+
+
+def token_path() -> Path:
+    return Path(os.environ.get("UNLIST_TOKEN_FILE", data_dir() / TOKEN_FILE))
+
+
+def api_token(create: bool = True) -> str:
+    """Token every /api request must present (Authorization: Bearer or X-Unlist-Token).
+
+    UNLIST_API_TOKEN wins; otherwise a random token is generated on first start and
+    persisted 0600 next to the database. Returns "" when there is none and `create`
+    is False. Never log this value outside the one-time startup line.
+    """
+    env = os.environ.get("UNLIST_API_TOKEN", "").strip()
+    if env:
+        return env
+    path = token_path()
+    try:
+        stored = path.read_text(encoding="utf-8").strip()
+        if stored:
+            return stored
+    except OSError:
+        pass
+    if not create:
+        return ""
+    import secrets
+
+    token = secrets.token_urlsafe(32)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(token)
+    except OSError:
+        return token  # still protect the API for this process lifetime
+    return token
+
+
+def allowed_hosts() -> set[str]:
+    """Hostnames accepted in the Host header, besides the loopback names."""
+    return {h.strip().strip("[]").lower() for h in os.environ.get("UNLIST_ALLOWED_HOSTS", "").split(",") if h.strip()}

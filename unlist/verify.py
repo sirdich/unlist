@@ -20,14 +20,16 @@ a block is not a finding. Never treat `blocked`/`inconclusive` as removed.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import config, db
+from . import db
 
 # Public search URL templates, keyed by broker domain (suffix match). Only
 # patterns that answered as real search pages (not 404) when built.
@@ -140,8 +142,66 @@ def net_options(conn) -> dict:
     return {"proxy": str(proxy).strip(), "solver": str(solver).strip().rstrip("/")}
 
 
+def _resolve_ips(host: str) -> list[str]:
+    """All addresses a host name resolves to (literal IPs resolve to themselves)."""
+    try:
+        return [str(ipaddress.ip_address(host.strip("[]")))]
+    except ValueError:
+        pass
+    try:
+        return sorted({ai[4][0] for ai in socket.getaddrinfo(host, None)})
+    except (OSError, ValueError):
+        return []
+
+
+METADATA_HOSTS = {"metadata.google.internal", "metadata.goog"}
+MAX_REDIRECTS = 5
+_REDIRECT_CODES = (301, 302, 303, 307, 308)
+
+
+def _ip_blocked(ip: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return True
+    return not addr.is_global or str(addr) in ("100.100.100.200", "fd00:ec2::254")
+
+
+def _check_url(url: str) -> str:
+    """Reject anything that is not an http(s) URL on a public host; returns the host.
+
+    Blocks non-http schemes (file://, gopher://, ...), loopback, link-local
+    (169.254.169.254 cloud metadata), unique-local (fd00:ec2::254), private
+    ranges and the metadata host names — on every redirect hop, not just the
+    first URL. Raises ValueError with the reason.
+    """
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"scheme {parsed.scheme or '(none)'} not allowed")
+    host = (parsed.hostname or "").strip("[]").lower()
+    if not host:
+        raise ValueError("missing host")
+    if host in METADATA_HOSTS or host.endswith(".internal"):
+        raise ValueError(f"host {host} is a metadata address")
+    ips = _resolve_ips(host)
+    if not ips:
+        raise ValueError(f"host {host} does not resolve")
+    for ip in ips:
+        if _ip_blocked(ip):
+            raise ValueError(f"host {host} resolves to a non-public address ({ip})")
+    return host
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None  # 3xx surfaces as HTTPError; _fetch validates the Location itself
+
+
 def _fetch(url: str, timeout: int = 20, proxy: str = "") -> tuple[int, str, str]:
-    """GET a search page. Returns (http_status, final_url, body); status 0 on network error.
+    """GET a search page, following at most MAX_REDIRECTS http(s) hops on public hosts.
+
+    Returns (http_status, final_url, body); status 0 on network error or a
+    blocked redirect target (link-local / metadata / private addresses).
 
     Uses curl_cffi with a Chrome TLS/HTTP2 fingerprint when it is installed (the
     Docker image installs the "net" extra), which gets past Cloudflare's simple
@@ -149,48 +209,67 @@ def _fetch(url: str, timeout: int = 20, proxy: str = "") -> tuple[int, str, str]
     http(s):// or socks5:// URL applied to this request only.
     """
     try:
+        _check_url(url)
+    except ValueError as exc:
+        return 0, url, f"blocked: {exc}"
+    try:
         from curl_cffi import requests as cffi_requests  # optional dependency ("net" extra)
     except Exception:
         cffi_requests = None
-    if cffi_requests is not None:
-        try:
-            kwargs = {
-                "impersonate": "chrome",
-                "timeout": timeout,
-                "allow_redirects": True,
-                "headers": {"Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
-                            "Accept-Language": "en-US,en;q=0.8"},
-            }
-            if proxy:
-                kwargs["proxies"] = {"http": proxy, "https": proxy}
-            r = cffi_requests.get(url, **kwargs)
-            return int(r.status_code), str(r.url), (r.text or "")
-        except Exception as exc:
-            return 0, url, f"{type(exc).__name__}: {exc}"
-
-    req = urllib.request.Request(url, headers={
-        "User-Agent": _UA,
-        "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
-        "Accept-Language": "en-US,en;q=0.8",
-    })
-    if proxy:
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-        open_fn = opener.open
-    else:
-        open_fn = urllib.request.urlopen
-    try:
-        with open_fn(req, timeout=timeout) as resp:
-            raw = resp.read(400_000)
-            charset = resp.headers.get_content_charset() or "utf-8"
-            return resp.status, resp.geturl(), raw.decode(charset, errors="replace")
-    except urllib.error.HTTPError as exc:
-        try:
-            body = exc.read(200_000).decode("utf-8", "replace")
-        except Exception:
-            body = ""
-        return exc.code, url, body
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        return 0, url, str(exc)
+    current = url
+    for _hop in range(MAX_REDIRECTS + 1):
+        if cffi_requests is not None:
+            try:
+                kwargs = {
+                    "impersonate": "chrome",
+                    "timeout": timeout,
+                    "allow_redirects": False,
+                    "headers": {"Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+                                "Accept-Language": "en-US,en;q=0.8"},
+                }
+                if proxy:
+                    kwargs["proxies"] = {"http": proxy, "https": proxy}
+                r = cffi_requests.get(current, **kwargs)
+                status, body = int(r.status_code), (r.text or "")
+                location = r.headers.get("location") or ""
+                r_url = str(r.url)
+            except Exception as exc:
+                return 0, current, f"{type(exc).__name__}: {exc}"
+        else:
+            req = urllib.request.Request(current, headers={
+                "User-Agent": _UA,
+                "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+                "Accept-Language": "en-US,en;q=0.8",
+            })
+            try:
+                if proxy:
+                    handlers = [urllib.request.ProxyHandler({"http": proxy, "https": proxy}), _NoRedirect()]
+                    opener = urllib.request.build_opener(*handlers)
+                    open_fn = opener.open
+                else:
+                    open_fn = urllib.request.build_opener(_NoRedirect()).open
+                with open_fn(req, timeout=timeout) as resp:
+                    raw = resp.read(400_000)
+                    charset = resp.headers.get_content_charset() or "utf-8"
+                    status, body, location, r_url = resp.status, raw.decode(charset, errors="replace"), "", resp.geturl()
+            except urllib.error.HTTPError as exc:
+                try:
+                    body = exc.read(200_000).decode("utf-8", "replace")
+                except Exception:
+                    body = ""
+                status, location, r_url = exc.code, exc.headers.get("Location") or "", current
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                return 0, current, str(exc)
+        if status in _REDIRECT_CODES and location:
+            nxt = urllib.parse.urljoin(r_url or current, location)
+            try:
+                _check_url(nxt)
+            except ValueError as exc:
+                return 0, nxt, f"blocked redirect: {exc}"
+            current = nxt
+            continue
+        return status, (r_url or current), body
+    return 0, current, f"too many redirects (more than {MAX_REDIRECTS})"
 
 
 def fetch_page(conn, url: str, timeout: int = 20) -> tuple[int, str, str]:
@@ -291,11 +370,11 @@ def interpret_page(http_status: int, body: str, first: str, last: str) -> tuple[
     if any(marker in low for marker in _CHALLENGE_MARKERS):
         return "blocked", "The site served a bot/captcha challenge instead of results. Open the search page yourself to check."
     text = _visible_text(body)
-    f, l = first.lower(), last.lower()
-    full = f"{f} {l}".strip()
-    occurrences = text.count(full) + text.count(f"{l}, {f}") + text.count(f"{l} {f}")
-    if occurrences < 1 and len(l) >= 3:
-        occurrences = text.count(l)
+    first_l, last_l = first.lower(), last.lower()
+    full = f"{first_l} {last_l}".strip()
+    occurrences = text.count(full) + text.count(f"{last_l}, {first_l}") + text.count(f"{last_l} {first_l}")
+    if occurrences < 1 and len(last_l) >= 3:
+        occurrences = text.count(last_l)
     no_result = any(phrase in text for phrase in _NO_RESULTS)
     if no_result and occurrences <= 1:
         return "absent", "Search page shows no results for your name."
