@@ -187,10 +187,10 @@ def test_dockge_compose_is_valid_for_a_dockge_stack():
     assert svc["volumes"] == ["/mnt/vault/apps/unlist:/data"]
     assert "TZ=Europe/Paris" in svc["environment"]
     # the compose still lives in the deploy/ directory of the repo, and the
-    # README points at both Dockge files
-    readme = (ROOT / "README.md").read_text()
-    assert "deploy/dockge-compose.yaml" in readme and "deploy/dockge.env.example" in readme
-    assert "Option B — Dockge" in readme
+    # deployment docs point at both Dockge files
+    deployment = (ROOT / "docs" / "deployment.md").read_text()
+    assert "deploy/dockge-compose.yaml" in deployment and "deploy/dockge.env.example" in deployment
+    assert "Option B — Dockge" in deployment
 
 
 def test_version_strings_are_consistent_across_packaging_and_docs():
@@ -217,9 +217,9 @@ def test_version_strings_are_consistent_across_packaging_and_docs():
     dockge_env = _parse_env_example((ROOT / "deploy" / "dockge.env.example").read_text())
     assert dockge_env["UNLIST_TAG"] == "latest"
 
-    readme = (ROOT / "README.md").read_text()
-    assert f"ghcr.io/sirdich/unlist:{version}" in readme and f"docker build -t unlist:{version} ." in readme
-    assert "pull_policy: always" in readme
+    deployment = (ROOT / "docs" / "deployment.md").read_text()
+    assert f"ghcr.io/sirdich/unlist:{version}" in deployment and f"docker build -t unlist:{version} ." in deployment
+    assert "pull_policy: always" in deployment
 
     # no stale release string on any packaging/doc surface
     for rel in ("Dockerfile", "Makefile", "docker-compose.yml", "deploy/truenas-compose.yaml",
