@@ -1,7 +1,6 @@
 import email
 import socket
 import time
-from email.utils import parseaddr
 
 import pytest
 from aiosmtpd.controller import Controller

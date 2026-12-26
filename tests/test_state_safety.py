@@ -2,11 +2,10 @@
 from datetime import date, timedelta
 
 import pytest
-
-from unlist import cases, db, mailer, scans
-
 from test_cases import add_days, pick_email_broker
 from test_mail import Collector, configure, free_port  # noqa: F401
+
+from unlist import cases, db, mailer, scans
 
 TODAY = date.today().isoformat()
 

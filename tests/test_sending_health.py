@@ -1,14 +1,11 @@
 """Sending safeguards + visibility: auth-error hints, auto-pause, daily cap, draft re-render."""
-import email
 import smtplib
-import socket
 
 import pytest
 from aiosmtpd.controller import Controller
+from test_mail import Collector, configure, free_port, parse, queue_spokeo, spokeo  # noqa: F401
 
 from unlist import db, mailer
-
-from test_mail import Collector, configure, free_port, parse, queue_spokeo, spokeo  # noqa: F401
 
 
 @pytest.fixture()

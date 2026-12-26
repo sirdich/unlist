@@ -6,7 +6,8 @@ from datetime import date, timedelta
 
 from . import brokers as brokers_mod
 from . import config, db, letters
-from .statutes import coverage_matches, regime as get_regime, suggest_regime
+from .statutes import coverage_matches, suggest_regime
+from .statutes import regime as get_regime
 
 STATUSES = [
     {"key": "new", "label": "To do (manual)", "hint": "Needs a form or a letter you send yourself"},
@@ -435,7 +436,8 @@ def sending_health(conn: sqlite3.Connection) -> dict:
     err = conn.execute(
         "SELECT processed_at, to_addr, error FROM outbox WHERE status = 'failed'"
         " ORDER BY processed_at DESC, id DESC LIMIT 1").fetchone()
-    count = lambda sql: conn.execute(sql).fetchone()["n"]
+    def count(sql):
+        return conn.execute(sql).fetchone()["n"]
     sent_today = sent_today_count(conn)
     consec = trailing_failures(conn)
     return {

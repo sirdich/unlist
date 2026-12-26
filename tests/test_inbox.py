@@ -1,8 +1,8 @@
 from datetime import date, timedelta
-
-import pytest
 from email.message import EmailMessage
 from email.utils import formataddr
+
+import pytest
 
 from unlist import db, inbox
 

@@ -3,15 +3,15 @@ from __future__ import annotations
 
 import email
 import imaplib
-
-# Bound once so the handler below cannot be broken by a replaced IMAP4 class.
-_IMAP_ERROR = imaplib.IMAP4.error
 import re
 from email.header import decode_header
 from email.utils import parseaddr
 
 from . import db, mailer
 from .cases import _case_row, _event, add_days
+
+# Bound once so the handler below cannot be broken by a replaced IMAP4 class.
+_IMAP_ERROR = imaplib.IMAP4.error
 
 CLASSIFICATIONS = [
     ("removed", "Removed / opted out"),

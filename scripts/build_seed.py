@@ -84,8 +84,8 @@ def build_people_search(md_path: Path) -> list[dict]:
         if not opt_links:
             continue
         # Prefer the English/US page when the section lists several locales
-        url = next((u for (l, u) in links if "optout" in u or "opt-out" in u), None) or \
-              next((u for (l, u) in links if re.search(r"\bU\.?S\.?\b", l)), None) or opt_links[0]
+        url = next((u for (lbl, u) in links if "optout" in u or "opt-out" in u), None) or \
+              next((u for (lbl, u) in links if re.search(r"\bU\.?S\.?\b", lbl)), None) or opt_links[0]
         # Normalise the two "that's them" style apostrophes
         if "thatsthem.com" in url:
             url = "https://thatsthem.com/optout"
@@ -97,7 +97,7 @@ def build_people_search(md_path: Path) -> list[dict]:
         note = clean_md(EMOJI_RE.sub("", body))
         note = note.split("\n")[0][:420].strip()
         website = ""
-        for (label, u) in links:
+        for (_label, u) in links:
             if u != url and re.search(r"^https?://(www\.)?[a-z0-9.-]+/?$", u, re.I):
                 website = u
                 break
@@ -180,7 +180,7 @@ def main():
     (SEED / "people_search.json").write_text(json.dumps(ps, indent=1, ensure_ascii=False), encoding="utf-8")
     intl = build_intl(research / "more_brokers.json")
     (SEED / "intl_brokers.json").write_text(json.dumps(intl, indent=1, ensure_ascii=False), encoding="utf-8")
-    print(f"ca_registry.csv: copied")
+    print("ca_registry.csv: copied")
     print(f"people_search.json: {len(ps)} brokers")
     print(f"intl_brokers.json: {len(intl)} brokers")
 

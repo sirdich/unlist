@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from datetime import date, timedelta
+from datetime import date
 
 from . import db, verify
 
@@ -186,7 +186,6 @@ def interpret_scan(http_status: int, body: str, profile: dict) -> dict:
     if strong:
         return {"status": FOUND, "summary": "A result matches your name plus a street address, postal code or phone number — this broker appears to list you.", "matches": matches}
     if matches:
-        best = matches[0]
         scored = any(m["score"] > 0 for m in matches)
         if scored:
             return {"status": POSSIBLE, "summary": f"{len(matches)} result(s) mention your name — confirm whether any of them is you.", "matches": matches}
@@ -365,13 +364,11 @@ def override(conn: sqlite3.Connection, broker_id: int) -> dict:
     summary = "You chose to send a request anyway — the scan did not confirm your data is at this broker."
     if scan is None:
         url = verify.search_url(broker, cases.get_profile(conn)) or ""
-        cur = conn.execute(
+        conn.execute(
             "INSERT INTO scans (broker_id, status, source, url, summary, matches, matches_count, created_at, checked_at)"
             " VALUES (?, ?, 'user', ?, ?, '[]', 0, ?, ?)", (broker_id, OVERRIDE, url, summary, now, now))
-        scan_id = cur.lastrowid
     else:
         conn.execute("UPDATE scans SET status = ?, summary = ?, source = 'user' WHERE id = ?", (OVERRIDE, summary, scan["id"]))
-        scan_id = scan["id"]
     db.add_event(conn, "scan", f"{broker['name']}: user override — send anyway", broker_id=broker_id)
     released = release_held(conn, broker_id)
     queued = False

@@ -1,13 +1,9 @@
 """Data-presence scan: interpretation, pre-send gate, confirm/override, privacy score."""
 import json
-from datetime import date, timedelta
-
-import pytest
-
-from unlist import cases, db, mailer, scans, verify
 
 from test_mail import Collector, configure, free_port, parse  # noqa: F401
 
+from unlist import cases, db, mailer, scans, verify
 
 PROFILE_HTML_FOUND = (
     "<html><head><title>Search: Jane Doe</title></head><body>"
@@ -90,7 +86,6 @@ def test_interpret_scan_classification():
 # --------------------------------------------------------------- scan + score
 
 def test_scan_run_and_privacy_health_score(client, conn, ready_profile, monkeypatch):
-    profile = cases.get_profile(conn)
     brokers = _email_searchable(conn)[:3]
     assert len(brokers) == 3
     pages = {_host_key(brokers[0], conn): PROFILE_HTML_FOUND,
@@ -123,7 +118,7 @@ def test_privacy_score_math_with_overrides(conn, ready_profile):
     profile = cases.get_profile(conn)
     brokers = _searchable(conn)
     assert len(brokers) >= 5
-    for b, status in zip(brokers[:4], ["found", "possible", "possible", "not_found"]):
+    for b, status in zip(brokers[:4], ["found", "possible", "possible", "not_found"], strict=True):
         conn.execute(
             "INSERT INTO scans (broker_id, status, source, url, summary, matches, matches_count, created_at, checked_at)"
             " VALUES (?, ?, 'auto', '', '', '[]', 0, ?, ?)", (b["id"], status, db.now_iso(), db.now_iso()))
@@ -273,7 +268,7 @@ def test_worker_pre_send_gate_holds_then_sends_after_confirmation(client, conn, 
         out = conn.execute("SELECT * FROM outbox WHERE broker_id = ? AND kind = 'request' ORDER BY id DESC LIMIT 1", (broker["id"],)).fetchone()
         assert out["status"] == "held"
         # user confirms the match on the Scan page → released → worker sends
-        q = next(x for x in client.get("/api/scan").get_json()["questions"] if x["broker_id"] == broker["id"])
+        assert any(x["broker_id"] == broker["id"] for x in client.get("/api/scan").get_json()["questions"])
         client.post("/api/scan/match", json={"broker_id": broker["id"], "index": 0, "verdict": "me"})
         assert conn.execute("SELECT status FROM outbox WHERE id = ?", (out["id"],)).fetchone()["status"] == "queued"
         assert mailer.process_once(db_file) == "sent"

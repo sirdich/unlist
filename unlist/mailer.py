@@ -5,17 +5,22 @@ import base64
 import smtplib
 import ssl
 import threading
-import time
 import traceback
-import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
 
 from . import config, db
-from .cases import _case_row, _event, _deadline_for, add_days, sent_today_count, trailing_failures
-from .cases import get_case  # noqa: F401  (re-export for routes)
-from .cases import get_profile
+from .cases import (
+    _case_row,
+    _deadline_for,
+    _event,
+    add_days,
+    get_case,  # noqa: F401  (re-export for routes)
+    get_profile,
+    sent_today_count,
+    trailing_failures,
+)
 
 DEFAULT_SETTINGS = {
     "smtp_host": "",
@@ -473,7 +478,7 @@ def reconcile_sending(conn) -> int:
 
 
 def _iso_minutes_ago(minutes: int) -> str:
-    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return (datetime.now(UTC) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def retry_all_failed(conn) -> int:

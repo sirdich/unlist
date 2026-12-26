@@ -1,5 +1,3 @@
-import json
-import sqlite3
 from datetime import date, timedelta
 
 import pytest
@@ -79,9 +77,8 @@ def test_import_ca_bytes_updates_stats(client, conn):
     raw = (brokers.config.SEED_DIR / "ca_registry.csv").read_text(encoding="utf-8-sig")
     assert "01Advertising" in raw
     # double the first row's delete total to prove refresh overwrites stats
-    lines = raw.splitlines()
-    header = lines[0]
-    import csv, io
+    import csv
+    import io
     rows = list(csv.DictReader(io.StringIO(raw)))
     target = next(r for r in rows if r["Data broker name:"] == "01Advertising Inc.")
     target["Requests to delete - Total requests received"] = "4242"
@@ -277,7 +274,7 @@ def test_templates_render_and_reset(client, conn, ready_profile):
     assert "Jane A. Doe" in pv["body"] and b["name"] in pv["body"]
     assert "GDPR" in pv["subject"]
 
-    saved = client.put("/api/templates/request_ccpa", json={
+    client.put("/api/templates/request_ccpa", json={
         "subject": "Please delete {{ p.full_name }}",
         "body": "Hello {{ broker.name }}, this is {{ p.full_name }} at {{ p.email }}.\n{{ p.identity_block }}",
     }).get_json()
