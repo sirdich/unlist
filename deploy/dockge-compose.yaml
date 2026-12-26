@@ -27,9 +27,10 @@ services:
     restart: unless-stopped
     pull_policy: always
     ports:
-      # Reachable on the LAN by default. Set UNLIST_BIND_IP=127.0.0.1 (or a
-      # single LAN IP) in .env to narrow it; the UI has no login.
-      - "${UNLIST_BIND_IP:-0.0.0.0}:${UNLIST_PORT:-8787}:8787"
+      # Loopback only by default. To open it to a LAN, set UNLIST_BIND_IP to a
+      # single LAN IP (or 0.0.0.0) AND list that hostname in UNLIST_ALLOWED_HOSTS;
+      # every /api call also needs the token printed in the container log.
+      - "${UNLIST_BIND_IP:-127.0.0.1}:${UNLIST_PORT:-8787}:8787"
     volumes:
       - "${UNLIST_DATA_PATH:-/mnt/tank/apps/unlist}:/data"
     environment:
@@ -41,3 +42,6 @@ services:
       # to configure AI help in the app (Settings -> AI help) instead.
       - OLLAMA_API_KEY=${OLLAMA_API_KEY:-}
       - OLLAMA_MODEL=${OLLAMA_MODEL:-}
+      # Hostnames accepted in the Host header (comma-separated). Browsing via a
+      # LAN IP or a reverse-proxy name? Add it here, e.g. UNLIST_ALLOWED_HOSTS=192.168.1.10,nas.local
+      - UNLIST_ALLOWED_HOSTS=${UNLIST_ALLOWED_HOSTS:-}

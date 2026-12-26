@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import atexit
+import hmac
 import sqlite3
 import urllib.error
 from datetime import date
@@ -18,6 +19,7 @@ TEMPLATE_LABELS = {
     "request_generic": "Request — generic / other countries",
     "followup": "Follow-up — overdue request",
 }
+SECRET_DELETE = "__delete__"  # PUT /api/settings value that clears a stored secret
 
 
 def create_app(db_file: str | None = None, start_worker_thread: bool | None = None) -> Flask:
@@ -42,6 +44,43 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
         mailer.start_worker(app.config["DB_FILE"])
         atexit.register(mailer.stop_worker)
 
+    # ------------------------------------------------------------- access
+    # Every /api route needs the token (UNLIST_API_TOKEN, else generated and
+    # persisted 0600 in the data dir). No allowlist: a custom header or Bearer
+    # token cannot be sent cross-origin without a CORS preflight, which we
+    # never answer, so browsers block the call before it reaches us.
+    token = config.api_token(create=not app.config.get("TESTING"))
+    app.config["API_TOKEN"] = token
+    app.config["TOKEN_PATH"] = str(config.token_path())
+    if not app.config.get("TESTING"):
+        app.logger.warning("unlist API token: %s (also saved to %s; Settings → API access shows it again)",
+                            token or "(none — API disabled?)", app.config["TOKEN_PATH"])
+    allowed_hosts = {"localhost", "127.0.0.1", "::1"}
+    bind = config.host().strip("[]").lower()
+    if bind not in ("", "0.0.0.0", "::", "[::]"):
+        allowed_hosts.add(bind)
+    allowed_hosts |= config.allowed_hosts()
+
+    def _presented_token() -> str:
+        auth = request.headers.get("Authorization", "")
+        if auth.lower().startswith("bearer "):
+            supplied = auth[7:].strip()
+        else:
+            supplied = request.headers.get(config.TOKEN_HEADER, "").strip()
+        return supplied if token and hmac.compare_digest(supplied.encode("utf-8"), token.encode("utf-8")) else ""
+
+    @app.before_request
+    def _api_access_guard():
+        # DNS-rebinding guard: a page on evil.tld resolving to 127.0.0.1 sends
+        # Host: evil.tld — refuse before touching any data.
+        host = (request.host or "").rsplit(":", 1)[0].strip("[]").lower()
+        if host not in allowed_hosts and not host.endswith(".localhost"):
+            return bad("host not allowed (set UNLIST_ALLOWED_HOSTS)", 403)
+        if request.path.startswith("/api/") and not _presented_token():
+            return bad("missing or invalid API token — send it as X-Unlist-Token or "
+                       "Authorization: Bearer (it is printed in the server startup log)", 401)
+        return None
+
     # ------------------------------------------------------------------ db
     def conn_() -> sqlite3.Connection:
         if "conn" not in g:
@@ -54,9 +93,17 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
         if c is not None:
             c.close()
 
-    def body() -> dict:
+    def body(required: bool = False) -> dict:
+        """JSON object body. Malformed JSON (or a non-object) is a 400, never {}."""
+        raw = request.get_data()
+        if not raw.strip():
+            if required:
+                raise ValueError("request body must be a JSON object") from None
+            return {}
         data = request.get_json(silent=True)
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            raise ValueError("request body must be a valid JSON object") from None
+        return data
 
     def bad(msg: str, status: int = 400):
         return jsonify({"error": msg}), status
@@ -174,15 +221,15 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
         data = body()
         ids = data.get("ids") or []
         if not isinstance(ids, list) or not ids:
-            raise ValueError("no brokers selected")
+            raise ValueError("no brokers selected") from None
         if len(ids) > 2000:
-            raise ValueError("too many brokers in one request (max 2000)")
+            raise ValueError("too many brokers in one request (max 2000)") from None
         clean_ids = []
         for i in ids:
             try:
                 clean_ids.append(int(i))
             except (TypeError, ValueError):
-                raise ValueError("invalid broker id")
+                raise ValueError("invalid broker id") from None
         summary = cases.queue_many(c, clean_ids, force=bool(data.get("force")),
                                    force_scan=bool(data.get("force_scan")))
         c.commit()
@@ -257,7 +304,7 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
         elif mode in ("absent", "still_listed"):
             result = verify.record_manual(c, case_id, mode, str(data.get("note") or ""))
         else:
-            raise ValueError("mode must be auto, absent or still_listed")
+            raise ValueError("mode must be auto, absent or still_listed") from None
         c.commit()
         case = cases.get_case(c, case_id)
         if case is None:
@@ -355,8 +402,10 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
     @app.post("/api/worker/pause")
     def api_worker_pause():
         c = conn_()
-        data = body()
-        paused = bool(data.get("paused"))
+        data = body(required=True)
+        if not isinstance(data.get("paused"), bool):
+            raise ValueError("paused must be an explicit boolean (true to pause, false to resume)") from None
+        paused = data["paused"]
         db.set_setting(c, "worker_paused", paused)
         if not paused:
             db.set_setting(c, "auto_pause_reason", "")
@@ -434,7 +483,7 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
         data = body()
         ids = data.get("broker_ids")
         if ids is not None and not isinstance(ids, list):
-            raise ValueError("broker_ids must be a list")
+            raise ValueError("broker_ids must be a list") from None
         results = scans.run(c, ids)
         db.add_event(c, "scan", f"Scanned {len(results)} searchable site(s)")
         c.commit()
@@ -448,7 +497,7 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
             index = int(data.get("index"))
             broker_id = int(data.get("broker_id"))
         except (TypeError, ValueError):
-            raise ValueError("broker_id and index are required")
+            raise ValueError("broker_id and index are required") from None
         scan = scans.confirm_match(c, broker_id, index, str(data.get("verdict") or ""))
         c.commit()
         return jsonify({"scan": scan, "dashboard": cases.dashboard(c)})
@@ -459,7 +508,7 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
         try:
             broker_id = int(body().get("broker_id"))
         except (TypeError, ValueError):
-            raise ValueError("broker_id is required")
+            raise ValueError("broker_id is required") from None
         res = scans.override(c, broker_id)
         c.commit()
         return jsonify({**res, "dashboard": cases.dashboard(c)})
@@ -473,11 +522,34 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
 
     @app.post("/api/ai/chat")
     def api_ai_chat():
-        c = conn_()
-        data = body()
-        res = ai.run_agent(c, data.get("message", ""), data.get("case_id"))
-        res["dashboard"] = cases.dashboard(c)
-        return jsonify(res)
+        data = body(required=True)
+        try:
+            res = ai.start_job(app.config["DB_FILE"], data.get("message", ""), data.get("case_id"))
+        except ai.AIError as exc:
+            return bad(str(exc), getattr(exc, "status", 502))
+        return jsonify(res), 202
+
+    @app.get("/api/ai/chat/status")
+    def api_ai_chat_status():
+        job_id = request.args.get("job_id") or request.args.get("job") or ""
+        if not job_id:
+            raise ValueError("job_id is required") from None
+        status = ai.job_status(job_id)
+        if status is None:
+            return bad("unknown or expired job", 404)
+        status["dashboard"] = cases.dashboard(conn_())
+        return jsonify(status)
+
+    @app.post("/api/ai/confirm")
+    def api_ai_confirm():
+        """The user clicks Confirm on a pending mark_* action: record it server-side."""
+        data = body(required=True)
+        if not data.get("confirmation"):
+            raise ValueError("confirmation (the token shown on the pending action) is required")
+        try:
+            return jsonify(ai.confirm_pending(str(data.get("confirmation") or "")))
+        except KeyError:
+            return bad("unknown, expired or already-confirmed confirmation", 404)
 
     @app.post("/api/ai/clear")
     def api_ai_clear():
@@ -496,10 +568,56 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
     @app.put("/api/settings")
     def api_settings():
         c = conn_()
-        settings = mailer.save_settings(c, body())
+        data = body()
+        # Secret deletion: null or the "__delete__" sentinel clears a stored
+        # secret; "" keeps it. Secrets are never echoed back.
+        deletes = [k for k in mailer.SECRET_KEYS if data.get(k) is None or data.get(k) == SECRET_DELETE]
+        for k in deletes:
+            data.pop(k, None)
+        settings = mailer.save_settings(c, data)
+        for k in deletes:
+            if db.get_setting(c, k):
+                db.set_setting(c, k, "")
+                db.add_event(c, "settings", f"{k} deleted")
+        settings = mailer.public_settings(c) if deletes else settings
         db.add_event(c, "settings", "Settings updated")
         c.commit()
         return jsonify({"settings": settings})
+
+    @app.get("/api/onboarding")
+    def api_onboarding():
+        return jsonify(onboarding(conn_()))
+
+    def onboarding(c) -> dict:
+        """First-run checklist derived from the current profile/settings state."""
+        p = cases.get_profile(c)
+        s = mailer.settings(c)
+        test_sent = c.execute(
+            "SELECT 1 FROM events WHERE kind = 'smtp' AND detail LIKE 'Test email sent%' LIMIT 1").fetchone()
+        steps = [
+            {"key": "profile", "label": "Complete your profile", "done": cases.profile_ready(p)},
+            {"key": "test_mode", "label": "Test mode on — nothing is really sent until you have tested SMTP",
+             "done": bool(s.get("dry_run")) or bool(test_sent)},
+            {"key": "smtp", "label": "Configure SMTP",
+             "done": bool(s.get("smtp_host") and (s.get("smtp_from_email") or s.get("smtp_user")))},
+            {"key": "test_email", "label": "Send yourself a test email", "done": bool(test_sent)},
+            {"key": "live", "label": "Go live: turn test mode off and un-pause sending",
+             "done": not s.get("worker_paused") and not s.get("dry_run")},
+        ]
+        return {"steps": steps, "done": all(st["done"] for st in steps),
+                "dismissed": db.get_setting(c, "onboarding_dismissed", False) is True}
+
+    @app.post("/api/onboarding/dismiss")
+    def api_onboarding_dismiss():
+        c = conn_()
+        db.set_setting(c, "onboarding_dismissed", True)
+        c.commit()
+        return jsonify({"ok": True})
+
+    @app.get("/api/token")
+    def api_token_value():
+        """Show the API token to an already-authenticated client (Settings → About)."""
+        return jsonify({"token": app.config["API_TOKEN"], "token_file": app.config["TOKEN_PATH"]})
 
     @app.post("/api/settings/probe-smtp")
     def api_settings_probe_smtp():
@@ -551,7 +669,7 @@ def create_app(db_file: str | None = None, start_worker_thread: bool | None = No
         data = body()
         key = data.get("key") or "request_ccpa"
         if key not in letters.TEMPLATE_KEYS:
-            raise ValueError("unknown template")
+            raise ValueError("unknown template") from None
         broker_id = data.get("broker_id")
         broker = {"name": "Example Broker Inc.", "email": "privacy@example.com", "website": "example.com"}
         if broker_id:

@@ -98,6 +98,7 @@ def test_dockerfile_is_self_consistent():
     assert 'ENTRYPOINT ["unlist-entrypoint"]' in text
     assert 'CMD ["unlist", "serve", "--host", "0.0.0.0", "--port", "8787"]' in text
     assert "HEALTHCHECK" in text and "http://127.0.0.1:8787/healthz" in text
+    assert "ENV UNLIST_HOST=0.0.0.0" in text  # in-container listen; loopback-only is the host publish's job
     assert "USER " not in text  # the entrypoint drops privileges after chowning /data
     # no build-time secret or host-specific path
     assert "/home/" not in text
@@ -130,8 +131,9 @@ def test_truenas_compose_is_a_pull_only_custom_app():
     assert "container_name" not in svc
     assert svc["image"] == "ghcr.io/sirdich/unlist:0.1.9"  # pinned release, pullable registry image
     assert svc["volumes"] == ["/mnt/tank/apps/unlist:/data"]
-    assert svc["environment"] == ["UNLIST_DATA_DIR=/data", "TZ=America/Los_Angeles", "PUID=568", "PGID=568"]
-    assert svc["ports"] == ["8787:8787"]
+    assert svc["environment"] == ["UNLIST_DATA_DIR=/data", "TZ=America/Los_Angeles", "PUID=568", "PGID=568",
+                                 "UNLIST_ALLOWED_HOSTS="]
+    assert svc["ports"] == ["127.0.0.1:8787:8787"]  # loopback publish; LAN needs UNLIST_ALLOWED_HOSTS + token
     assert svc["restart"] == "unless-stopped"
     assert "Install via YAML" in text
 
@@ -162,16 +164,17 @@ def test_dockge_compose_is_valid_for_a_dockge_stack():
     env = _parse_env_example((ROOT / "deploy" / "dockge.env.example").read_text())
     assert refs <= set(env), f"undocumented compose variables: {sorted(refs - set(env))}"
     assert set(env) == {"UNLIST_DATA_PATH", "TZ", "PUID", "PGID", "UNLIST_PORT", "UNLIST_BIND_IP", "UNLIST_TAG",
-                        "OLLAMA_API_KEY", "OLLAMA_MODEL"}
+                        "OLLAMA_API_KEY", "OLLAMA_MODEL", "UNLIST_ALLOWED_HOSTS", "UNLIST_API_TOKEN"}
 
     # No .env at all: the defaults track :latest and pull it on every Deploy.
     svc = yaml.safe_load(_render_compose(raw, {}))["services"]["unlist"]
     assert svc["image"] == "ghcr.io/sirdich/unlist:latest"
     assert svc["pull_policy"] == "always"  # docker compose up (Dockge "Deploy") pulls first
     assert svc["container_name"] == "unlist" and svc["restart"] == "unless-stopped"
-    assert svc["ports"] == ["0.0.0.0:8787:8787"]
+    assert svc["ports"] == ["127.0.0.1:8787:8787"]  # loopback by default, never 0.0.0.0
     assert svc["volumes"] == ["/mnt/tank/apps/unlist:/data"]
-    assert svc["environment"] == ["UNLIST_DATA_DIR=/data", "TZ=UTC", "PUID=568", "PGID=568", "OLLAMA_API_KEY=", "OLLAMA_MODEL="]
+    assert svc["environment"] == ["UNLIST_DATA_DIR=/data", "TZ=UTC", "PUID=568", "PGID=568", "OLLAMA_API_KEY=", "OLLAMA_MODEL=",
+                                 "UNLIST_ALLOWED_HOSTS="]
     assert "build" not in svc
 
     # The sample .env overrides every knob without changing the stack shape.
@@ -234,7 +237,8 @@ def test_github_workflow_publishes_multi_arch_image_to_ghcr():
     assert wf["permissions"]["packages"] == "write"
     jobs = wf["jobs"]
     assert jobs["build"]["needs"] == "test"
-    steps = {s.get("name") or s.get("uses"): s for s in jobs["build"]["steps"]}
+    lint = [s for s in jobs["test"]["steps"] if "ruff check" in str(s.get("run", ""))]
+    assert lint, "the test job must run ruff check before pytest"
     build = [s for s in jobs["build"]["steps"] if s.get("uses", "").startswith("docker/build-push-action")][0]
     assert "linux/amd64,linux/arm64" in build["with"]["platforms"]
     assert "ghcr.io" in str(jobs["build"]["steps"])

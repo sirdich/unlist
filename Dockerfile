@@ -41,6 +41,10 @@ VOLUME ["/data"]
 EXPOSE 8787
 STOPSIGNAL SIGTERM
 
+# Inside the container the app listens on all interfaces of the container
+# network (needed for the Docker healthcheck); loopback-only exposure is the
+# job of the host port publish (compose files above).
+ENV UNLIST_HOST=0.0.0.0
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD ["python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8787/healthz', timeout=4).status == 200 else 1)"]
 
