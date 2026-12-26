@@ -84,3 +84,25 @@ def test_url_overrides_only_touch_the_curated_brokers(client, conn):
     assert _row(conn, "SELECT opt_out_url FROM brokers WHERE slug = 'spokeo'")["opt_out_url"] == "https://www.spokeo.com/optout"
     row = _row(conn, "SELECT opt_out_url, privacy_url FROM brokers WHERE slug = 'archives'")
     assert row["opt_out_url"] == "https://www.archives.com/optout" and row["privacy_url"]
+
+
+# ------------------------------------------------------------- broker search
+def test_broker_search_treats_like_wildcards_literally(client, conn):
+    total = client.get("/api/brokers?limit=1").get_json()["total"]
+    # "%" and "_" alone used to match every broker
+    assert client.get("/api/brokers?q=%&limit=5").get_json()["total"] < total
+    assert client.get("/api/brokers?q=_&limit=5").get_json()["total"] < total
+    # the escape character itself must not break the query or widen it
+    res = client.get(r"/api/brokers?q=\&limit=5").get_json()
+    assert res["total"] <= total
+    # normal substring search is unchanged, case-insensitive
+    assert any(b["name"] == "Spokeo, Inc." for b in client.get("/api/brokers?q=spokeo&limit=10").get_json()["items"])
+    # a literal percent inside a name would be found as a literal
+    conn.execute("INSERT INTO brokers (slug, name, email, method) VALUES ('pct-co', '100% Data Co', ?, 'email')", ("x@example.com",))
+    conn.commit()
+    items = client.get("/api/brokers?q=100%25&limit=5").get_json()["items"]
+    names = [b["name"] for b in items]
+    assert "100% Data Co" in names  # the % matched literally…
+    assert all("%" in str(b) for b in items)  # …and nothing lacking a literal % slipped in
+    conn.execute("DELETE FROM brokers WHERE slug = 'pct-co'")
+    conn.commit()

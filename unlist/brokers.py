@@ -426,6 +426,11 @@ def ensure_seeded(conn: sqlite3.Connection) -> None:
 # Reporting / search
 # --------------------------------------------------------------------------
 
+def escape_like(text: str) -> str:
+    """Escape LIKE wildcards so `text` matches literally (use with ESCAPE '\\')."""
+    return str(text).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def broker_count(conn: sqlite3.Connection) -> int:
     return conn.execute("SELECT COUNT(*) AS n FROM brokers WHERE active = 1").fetchone()["n"]
 
@@ -445,9 +450,11 @@ def list_brokers(conn: sqlite3.Connection, *, q: str = "", regime: str = "",
     ]
     args: list = []
     if q:
-        like = f"%{q.lower()}%"
-        sql.append(" AND (lower(b.name) LIKE ? OR lower(b.email) LIKE ? OR lower(b.website) LIKE ?"
-                   " OR lower(b.aka) LIKE ? OR lower(b.notes) LIKE ?)")
+        # Treat the query literally: without escaping, "%" / "_" / "\" in user
+        # input act as (or break) LIKE wildcards. Still fully parameterized.
+        like = "%" + escape_like(q.lower()) + "%"
+        sql.append(" AND (lower(b.name) LIKE ? ESCAPE '\\' OR lower(b.email) LIKE ? ESCAPE '\\' OR lower(b.website) LIKE ? ESCAPE '\\'"
+                   " OR lower(b.aka) LIKE ? ESCAPE '\\' OR lower(b.notes) LIKE ? ESCAPE '\\')")
         args += [like, like, like, like, like]
     if method and method in ("email", "form", "both", "postal") and method != channel:
         if method == "email":
