@@ -107,6 +107,7 @@ CREATE TABLE IF NOT EXISTS outbox (
     status TEXT NOT NULL DEFAULT 'queued',
     error TEXT NOT NULL DEFAULT '',
     message_id TEXT NOT NULL DEFAULT '',
+    claimed_at TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT '',
     processed_at TEXT NOT NULL DEFAULT ''
 );
@@ -194,12 +195,20 @@ def connect(path: str | Path | None = None) -> sqlite3.Connection:
 
 def init_db(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
+    _migrate(conn)
     conn.execute("INSERT OR IGNORE INTO profile (id) VALUES (1)")
     conn.commit()
     try:
         os.chmod(config.db_path(), 0o600)
     except OSError:
         pass
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """In-place column additions for databases created by older versions."""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(outbox)")}
+    if "claimed_at" not in cols:
+        conn.execute("ALTER TABLE outbox ADD COLUMN claimed_at TEXT NOT NULL DEFAULT ''")
 
 
 # --------------------------------------------------------------------------

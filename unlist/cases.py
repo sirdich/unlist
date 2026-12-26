@@ -23,6 +23,22 @@ ACTIVE_STATUSES = ("new", "queued", "sent", "action_needed", "replied")
 DONE_STATUSES = ("removed", "rejected", "skipped")
 WAITING_STATUSES = ("sent", "replied", "action_needed")
 
+# The ONE definition of "needs attention", shared by the dashboard list, the
+# dashboard's attention count and the Cases page filter so they can never
+# disagree. Placeholders (in order): today, today.
+ATTENTION_CLAUSES = (
+    "c.status = 'action_needed'",
+    "(c.status IN ('sent', 'replied') AND c.due_at != '' AND c.due_at < ?)",
+    "c.status = 'replied'",
+    "(c.next_followup_at != '' AND c.next_followup_at <= ? AND c.status IN ('sent', 'action_needed', 'replied'))",
+)
+ATTENTION_WHERE = "(" + " OR ".join(ATTENTION_CLAUSES) + ")"
+
+
+def attention_args(today: str) -> list[str]:
+    """Positional parameters for ATTENTION_WHERE."""
+    return [today, today]
+
 
 # --------------------------------------------------------------------------
 # Profile
@@ -136,7 +152,29 @@ def queue_broker(conn: sqlite3.Connection, broker_id: int, profile: dict | None 
     can_email = bool(b["email"]) and b["method"] in ("email", "both")
     channel = "email" if can_email else "form"
     status = "queued" if can_email else "new"
+    existing_case_id = existing["id"] if existing else None
 
+    if can_email:
+        # Render and gate FIRST, before any row is touched: a broken template or
+        # a failing gate must leave the case exactly as it was (a reset case with
+        # no outbox row would be wedged — queued, yet invisible to the worker).
+        rendered = letters.render(conn, letters.request_key(profile.get("regime", "generic")), b, profile)
+        if rendered.get("error"):
+            _event(conn, "queue_failed", f"{b['name']}: request not queued — {rendered['error']}",
+                   existing_case_id, broker_id)
+            return {"id": broker_id, "name": b["name"], "result": "error", "error": rendered["error"],
+                    "case_id": existing_case_id}
+        gate = {"allow": True, "status": "", "reason": ""}
+        try:
+            from . import scans as scans_mod
+            gate = scans_mod.pre_send_gate(conn, broker_id, force=force or force_scan)
+        except Exception as exc:
+            # Fail closed: if the check itself breaks, hold rather than queue ungated.
+            gate = {"allow": False, "status": "error",
+                    "reason": f"Pre-send check failed, so the request was held: {type(exc).__name__}: {exc}"}
+        out_status = "queued" if gate["allow"] else "held"
+
+    # Case status + outbox row change together, in this one transaction.
     if existing:
         case_id = existing["id"]
         conn.execute(
@@ -151,16 +189,6 @@ def queue_broker(conn: sqlite3.Connection, broker_id: int, profile: dict | None 
         case_id = cur.lastrowid
 
     if can_email:
-        rendered = letters.render(conn, letters.request_key(profile.get("regime", "generic")), b, profile)
-        if rendered.get("error"):
-            return {"id": broker_id, "name": b["name"], "result": "error", "error": rendered["error"], "case_id": case_id}
-        gate = {"allow": True, "status": "", "reason": ""}
-        try:
-            from . import scans as scans_mod
-            gate = scans_mod.pre_send_gate(conn, broker_id, force=force or force_scan)
-        except Exception:
-            gate = {"allow": True, "status": "", "reason": ""}
-        out_status = "queued" if gate["allow"] else "held"
         conn.execute(
             "INSERT INTO outbox (case_id, broker_id, kind, to_addr, subject, body, status, error, created_at)"
             " VALUES (?, ?, 'request', ?, ?, ?, ?, ?, ?)",
@@ -173,7 +201,7 @@ def queue_broker(conn: sqlite3.Connection, broker_id: int, profile: dict | None 
             result = "queued_email"
         else:
             _event(conn, "held", f"{b['name']}: request held — {gate['reason']}", case_id, broker_id)
-            result = "held_possible" if gate["status"] == "possible" else "held_not_found"
+            result = "held_error" if gate["status"] == "error" else "held_possible" if gate["status"] == "possible" else "held_not_found"
     else:
         if not b["email"] and not b["opt_out_url"] and not b["privacy_url"]:
             _event(conn, "queued", f"{b['name']}: no email or opt-out page on file — add one or skip", case_id, broker_id)
@@ -189,7 +217,7 @@ def queue_many(conn: sqlite3.Connection, broker_ids: list[int], profile: dict | 
     profile = profile or get_profile(conn)
     if not profile_ready(profile):
         raise ValueError("Complete your profile (name, email, address) before queueing requests")
-    summary: dict = {"queued_email": 0, "queued_form": 0, "held_possible": 0, "held_not_found": 0,
+    summary: dict = {"queued_email": 0, "queued_form": 0, "held_possible": 0, "held_not_found": 0, "held_error": 0,
                      "needs_contact": 0, "already_active": 0, "already_done": 0, "error": 0,
                      "missing": 0, "errors": []}
     for bid in broker_ids:
@@ -287,6 +315,10 @@ def mark_status(conn: sqlite3.Connection, case_id: int, status: str, note: str =
     if status in ("removed", "rejected", "skipped"):
         conn.execute("UPDATE outbox SET status = 'cancelled' WHERE case_id = ? AND status IN ('queued','held')", (case_id,))
         next_followup = ""
+    if status in ("new", "queued"):
+        # Moving backwards restarts the case: the old send date and deadlines no
+        # longer describe anything, and a stale due_at would keep it "overdue".
+        sent_at, due_at, next_followup = "", "", ""
     if status in ("removed",):
         # nothing else to track
         pass
@@ -327,12 +359,14 @@ def list_cases(conn: sqlite3.Connection, status: str = "", limit: int = 200, off
     elif status == "done":
         where = " WHERE c.status IN ('removed', 'rejected', 'skipped')"
     elif status == "attention":
-        where = (" WHERE c.status = 'action_needed' OR (c.status IN ('sent', 'replied') AND c.due_at != '' AND c.due_at < ?)"
-                 " OR c.status = 'replied'")
-        args.append(db.today_iso())
-    elif status:
+        where = " WHERE " + ATTENTION_WHERE
+        args += attention_args(db.today_iso())
+    elif status in STATUS_KEYS:
         where = " WHERE c.status = ?"
         args.append(status)
+    elif status:
+        # Unknown filter: match nothing rather than fall through to "everything".
+        where = " WHERE 0"
     base = (" FROM cases c JOIN brokers b ON b.id = c.broker_id" + where)
     total = conn.execute("SELECT COUNT(*) AS n" + base, args).fetchone()["n"]
     rows = conn.execute(
@@ -485,7 +519,8 @@ def dashboard(conn: sqlite3.Connection) -> dict:
 
     counts = {k: 0 for k in STATUS_KEYS}
     for row in conn.execute("SELECT status, COUNT(*) AS n FROM cases GROUP BY status"):
-        counts[row["status"]] = row["n"]
+        # A status key that is not in STATUSES (hand-edited DB) is counted, not KeyError'd.
+        counts[row["status"]] = counts.get(row["status"], 0) + row["n"]
 
     total_brokers = conn.execute("SELECT COUNT(*) AS n FROM brokers WHERE active = 1").fetchone()["n"]
     coverages = [r["coverage"] for r in conn.execute("SELECT coverage FROM brokers WHERE active = 1")]
@@ -505,12 +540,9 @@ def dashboard(conn: sqlite3.Connection) -> dict:
         " (SELECT classification FROM messages m WHERE m.case_id = c.id AND m.direction = 'in' ORDER BY m.id DESC LIMIT 1) AS last_classification,"
         " (SELECT substr(body, 1, 280) FROM messages m WHERE m.case_id = c.id AND m.direction = 'in' ORDER BY m.id DESC LIMIT 1) AS last_reply"
         " FROM cases c JOIN brokers b ON b.id = c.broker_id"
-        " WHERE c.status = 'action_needed'"
-        "    OR (c.status IN ('sent', 'replied') AND c.due_at != '' AND c.due_at < ?)"
-        "    OR (c.status = 'replied')"
-        "    OR (c.next_followup_at != '' AND c.next_followup_at <= ? AND c.status IN ('sent', 'action_needed', 'replied'))"
+        " WHERE " + ATTENTION_WHERE +
         " ORDER BY CASE c.status WHEN 'action_needed' THEN 0 WHEN 'replied' THEN 1 ELSE 2 END, c.due_at",
-        (today, today)).fetchall()
+        attention_args(today)).fetchall()
     attention = []
     for r in attention_rows:
         d = dict(r)

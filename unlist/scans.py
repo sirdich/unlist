@@ -421,8 +421,14 @@ def pre_send_gate(conn: sqlite3.Connection, broker_id: int, force: bool = False)
     if scan is None or _stale(scan):
         try:
             scan = scan_broker(conn, broker_id)
-        except Exception:
-            return {"allow": True, "status": BLOCKED, "reason": ""}
+        except Exception as exc:
+            # Fail closed: the check itself broke, so we cannot claim anything
+            # about this broker. Hold instead of letting the request out ungated.
+            reason = (f"Pre-send scan failed ({type(exc).__name__}), so the request is held rather than sent "
+                      f"unverified — run a scan on the Scan page or choose “Send anyway”.")
+            db.add_event(conn, "gate_error", f"Pre-send gate for broker #{broker_id} failed: {str(exc)[:300]}",
+                         broker_id=broker_id)
+            return {"allow": False, "status": BLOCKED, "reason": reason}
     st = scan["status"]
     if st in (FOUND, OVERRIDE, BLOCKED, INCONCLUSIVE, NO_LOOKUP):
         return {"allow": True, "status": st, "reason": ""}
