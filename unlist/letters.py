@@ -4,7 +4,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import date
 
-from jinja2 import Template
+from jinja2 import Environment
 
 from . import db
 from .statutes import regime as get_regime
@@ -233,6 +233,18 @@ def profile_context(p: dict) -> dict:
     return p
 
 
+# Templates are editable from the UI, so they are untrusted input. A sandboxed
+# environment refuses attribute access starting with "_" (no __class__ /
+# __mro__ / __subclasses__ traversal), which is what turns a harmless-looking
+# {{ ''.__class__ }} into arbitrary code execution in a plain Environment.
+_env = Environment(autoescape=False)  # output is plain-text email, not HTML
+try:
+    from jinja2.sandbox import SandboxedEnvironment
+    _env = SandboxedEnvironment(autoescape=False)
+except ImportError:  # pragma: no cover - jinja2 always ships the sandbox
+    pass
+
+
 def render(conn: sqlite3.Connection, key: str, broker: dict, profile: dict, case: dict | None = None,
            subject_override: str | None = None, body_override: str | None = None) -> dict:
     """Render a template for one broker. Returns {'subject', 'body'}."""
@@ -249,8 +261,8 @@ def render(conn: sqlite3.Connection, key: str, broker: dict, profile: dict, case
     subject_src = subject_override if subject_override is not None else tpl["subject"]
     body_src = body_override if body_override is not None else tpl["body"]
     try:
-        subject = Template(subject_src).render(**ctx).strip()
-        body = Template(body_src).render(**ctx).strip()
+        subject = _env.from_string(subject_src).render(**ctx).strip()
+        body = _env.from_string(body_src).render(**ctx).strip()
     except Exception as exc:  # user-edited template error must not 500
         return {"subject": "", "body": "", "error": f"Template error: {exc}"}
     return {"subject": subject, "body": body + "\n"}

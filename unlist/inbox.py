@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import email
 import imaplib
+
+# Bound once so the handler below cannot be broken by a replaced IMAP4 class.
+_IMAP_ERROR = imaplib.IMAP4.error
 import re
 from email.header import decode_header
 from email.utils import parseaddr
@@ -402,10 +405,19 @@ def poll_inbox(conn, limit: int = 100) -> dict:
     try:
         if port == 143:
             M = imaplib.IMAP4(host, port, timeout=30)
+            # Fail closed: without STARTTLS the next line would send the stored
+            # password in plaintext. A server that cannot upgrade is refused.
             try:
                 M.starttls()
-            except Exception:
-                pass
+            except Exception as exc:
+                try:
+                    M.shutdown()
+                except Exception:
+                    pass
+                raise ValueError(
+                    f"IMAP server {host}:{port} did not accept STARTTLS — refusing to log in over a "
+                    f"plaintext connection. Use port 993 (implicit TLS) or enable STARTTLS on the server."
+                ) from exc
         else:
             M = imaplib.IMAP4_SSL(host, port, timeout=30)
     except OSError as exc:
@@ -455,7 +467,7 @@ def poll_inbox(conn, limit: int = 100) -> dict:
         if result["stored"]:
             _event(conn, "inbox", f"Inbox check: {result['stored']} new repl(ies), {result['matched']} matched to cases")
         return result
-    except imaplib.IMAP4.error as exc:
+    except _IMAP_ERROR as exc:
         raise ValueError(f"IMAP error: {exc}") from exc
     finally:
         try:
